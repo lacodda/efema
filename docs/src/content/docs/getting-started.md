@@ -60,8 +60,8 @@ relay too.
 
 ```console
 $ efema-server serve
-2026-12-02T18:01:07.117909Z  INFO efema-server 0.12.0 listening on http://127.0.0.1:2451, data in /home/you/.local/share/efema
-2026-12-02T18:01:07.118445Z  INFO answering this machine and HTTPS forwarded by 127.0.0.0/8, ::1/128; batches up to 16777216 bytes, entries up to 8388608, 8589934592 bytes a space, 600 requests a minute a key
+2026-12-02T22:46:21.067171Z  INFO efema-server 0.13.0 listening on http://127.0.0.1:2451, data in /home/you/.local/share/efema
+2026-12-02T22:46:21.067386Z  INFO answering this machine and HTTPS forwarded by 127.0.0.0/8, ::1/128; batches up to 16777216 bytes, entries up to 8388608, 8589934592 bytes a space, 600 requests a minute a key
 ```
 
 The relay listens on the loopback interface, port 2451, and keeps its data in
