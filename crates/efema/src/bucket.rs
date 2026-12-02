@@ -93,14 +93,30 @@ fn code(answer: &Answer) -> Option<String> {
     xml::first(std::str::from_utf8(&answer.body).unwrap_or_default(), "Code")
 }
 
-/// Whether the bucket refused the credentials themselves, rather than what
-/// they were used for: a code that says so - or, where a refusal has no body
-/// to say anything, as to `HEAD`, the status alone.
-fn refuses_credentials(answer: &Answer) -> bool {
-    match code(answer) {
+/// Whether the bucket refused the credentials a request was signed with,
+/// rather than what they were used for: a code that says so - or, where a
+/// refusal has no body to say anything, as to `HEAD`, the status alone - or
+/// a refusal of their session token in other words.
+fn refuses_credentials(answer: &Answer, credentials: &Credentials) -> bool {
+    let said = match code(answer) {
         Some(code) => not_taken(&code),
         None => answer.body.is_empty() && matches!(answer.status, StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN),
-    }
+    };
+    said || refuses_token(answer, credentials)
+}
+
+/// Whether `answer` refuses the session token of `credentials` as a request
+/// that is not valid: `400 InvalidRequest`, or a bare `400` to `HEAD` -
+/// RustFS's answer to a token it does not take. The requests efema sends are
+/// ones every service takes with credentials held for good, so what is not
+/// valid in one that carried a token is the token.
+fn refuses_token(answer: &Answer, credentials: &Credentials) -> bool {
+    credentials.token().is_some()
+        && answer.status == StatusCode::BAD_REQUEST
+        && match code(answer) {
+            Some(code) => code == "InvalidRequest",
+            None => answer.body.is_empty(),
+        }
 }
 
 /// Whether `code` is S3 refusing the credentials a request was signed with:
@@ -217,7 +233,8 @@ impl S3 {
     /// reads the answer whole, giving up once nothing has moved for
     /// [`STALL`](crate::STALL). Signed with the credentials held; refused
     /// as signed with credentials the bucket does not take, it is sent once
-    /// more if the provider hands out other ones.
+    /// more if the provider hands out other ones. A session token refused in
+    /// other words than S3's for it is said as the refusal it is.
     async fn call(
         &self,
         method: Method,
@@ -229,13 +246,20 @@ impl S3 {
         let body = body.map(Bytes::from);
         let held = self.credentials.current(SystemTime::now()).await.map_err(|e| self.no_credentials(e))?;
         let answer = self.signed(&held, method.clone(), key, query, headers.clone(), body.clone()).await?;
-        if !refuses_credentials(&answer) {
+        if !refuses_credentials(&answer, &held.credentials) {
             return Ok(answer);
         }
-        match self.credentials.instead_of(&held).await.map_err(|e| self.no_credentials(e))? {
-            Some(other) => self.signed(&other, method, key, query, headers, body).await,
-            None => Ok(answer),
+        let (answer, held) = match self.credentials.instead_of(&held).await.map_err(|e| self.no_credentials(e))? {
+            Some(other) => (self.signed(&other, method, key, query, headers, body).await?, other),
+            None => (answer, held),
+        };
+        if refuses_token(&answer, &held.credentials) {
+            let text = std::str::from_utf8(&answer.body).unwrap_or_default();
+            let message = xml::first(text, "Message").unwrap_or_else(|| "the bucket refused the session token".into());
+            let refusal = problem(ProblemCode::Unauthorized, message);
+            return Err(TransportError::Refused { at: self.base(), problem: Box::new(refusal) });
         }
+        Ok(answer)
     }
 
     /// Sends a request signed with `held`, and reads the answer whole.
@@ -523,21 +547,34 @@ mod tests {
 
     #[test]
     fn a_refusal_of_the_credentials_is_told_from_a_refusal_of_what_they_do() {
+        let (held, temporary) = (credentials(), credentials().with_token("a-session-token"));
+        let refuses = |answer: &Answer| {
+            let (held, temporary) = (refuses_credentials(answer, &held), refuses_credentials(answer, &temporary));
+            assert!(!held || temporary, "refused without a token, and not with one");
+            (held, temporary)
+        };
         let error = |code: &str| format!("<Error><Code>{code}</Code><Message>m</Message></Error>");
         for code in ["ExpiredToken", "InvalidTokenId", "InvalidToken", "InvalidAccessKeyId", "TokenRefreshRequired"] {
-            assert!(refuses_credentials(&answer(403, &error(code))), "{code}");
-            assert!(refuses_credentials(&answer(400, &error(code))), "{code}");
+            assert_eq!(refuses(&answer(403, &error(code))), (true, true), "{code}");
+            assert_eq!(refuses(&answer(400, &error(code))), (true, true), "{code}");
         }
-        for code in ["AccessDenied", "NoSuchKey", "SlowDown", "PreconditionFailed"] {
-            assert!(!refuses_credentials(&answer(403, &error(code))), "{code}");
+        for code in ["AccessDenied", "NoSuchKey", "SlowDown", "PreconditionFailed", "InvalidArgument"] {
+            assert_eq!(refuses(&answer(403, &error(code))), (false, false), "{code}");
+            assert_eq!(refuses(&answer(400, &error(code))), (false, false), "{code}");
         }
         // An answer to HEAD says nothing but its status.
-        assert!(refuses_credentials(&answer(403, "")));
-        assert!(refuses_credentials(&answer(401, "")));
+        assert_eq!(refuses(&answer(403, "")), (true, true));
+        assert_eq!(refuses(&answer(401, "")), (true, true));
         for status in [200, 404, 412, 500, 503] {
-            assert!(!refuses_credentials(&answer(status, "")), "{status}");
+            assert_eq!(refuses(&answer(status, "")), (false, false), "{status}");
         }
-        assert!(!refuses_credentials(&answer(403, "<html>a proxy's own page</html>")));
+        assert_eq!(refuses(&answer(403, "<html>a proxy's own page</html>")), (false, false));
+        // A request that is not valid, from one that carried a token, is a
+        // refusal of the token - and only then.
+        assert_eq!(refuses(&answer(400, &error("InvalidRequest"))), (false, true));
+        assert_eq!(refuses(&answer(400, "")), (false, true));
+        assert_eq!(refuses(&answer(403, &error("InvalidRequest"))), (false, false));
+        assert_eq!(refuses(&answer(400, "<html>a proxy's own page</html>")), (false, false));
     }
 
     fn answer(status: u16, body: &str) -> Answer {
