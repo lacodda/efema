@@ -45,6 +45,11 @@ Every object above except the offers is created with `If-None-Match: *` - and
 only if there is none under its key. The offers are written plainly. Nothing
 is ever deleted.
 
+No key ends with `/`. A listing that shows one caught an object half made -
+RustFS lists an object being written so - and is read again after a pause,
+until it shows none; a client never reads such a listing with the key left
+out, since an offer missed is a batch that can land twice.
+
 ## Requests
 
 Every request is signed with the credentials' secret - AWS Signature Version
@@ -61,7 +66,12 @@ A request refused because of the credentials themselves - `ExpiredToken`,
 refusal has no body, any `401` or `403` - was not looked at by the bucket:
 signed with other credentials, it is the same request. `efema::Bucket` asks
 its provider for them and sends it once more
-([Temporary credentials](/efema/guides/temporary-credentials/)).
+([Temporary credentials](/efema/guides/temporary-credentials/)). So is a
+request that carried a session token and is refused as not valid -
+`400 InvalidRequest`, or a bare `400` to a `HEAD` - which is how RustFS
+refuses a token it does not take: the requests above are valid on every
+service, so what is not valid in one is its token. Refused so again, it is
+`unauthorized`.
 
 ## Record
 
@@ -166,7 +176,12 @@ Before its first write, and whenever it is asked for its limits, a client
 creates `.efema-probe` with `If-None-Match: *`. Refused with `412`: the bucket
 honours the condition. Created: it creates it once more, and if that is not
 refused either, the bucket does not honour it, and the client writes nothing
-to it. Refused with `403`: the credentials only read.
+to it. Refused as not allowed (`403 AccessDenied`): the client reads
+`.efema-probe` (`GET`); answered - with the object, or `404 NoSuchKey` - the
+credentials only read. A refused read is the answer instead: some services
+refuse a wrong secret, or a bucket that is not there, with the same
+`403 AccessDenied` as a write that is not allowed
+([Services checked](/efema/guides/without-a-server/#services-checked)).
 
 ## Limits
 

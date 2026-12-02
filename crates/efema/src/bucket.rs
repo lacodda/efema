@@ -44,9 +44,12 @@ const HALF_MADE: u32 = 8;
 ///
 /// The bucket must refuse to create an object that is already there
 /// (`If-None-Match: *`) and show a write to every read after it. Amazon S3
-/// and MinIO do; before its first write a `Bucket` checks the first by
-/// creating an object twice, and refuses to write to a bucket that lets the
-/// second through - a stream there would fork without a word.
+/// does, and so do MinIO, SeaweedFS, RustFS and Versity's gateway, which
+/// efema's tests run against; Garage does not. Before its first write a
+/// `Bucket` checks the first by creating an object twice, and refuses to
+/// write to a bucket that lets the second through - a stream there would
+/// fork without a word. The services checked, and how they differ, are in
+/// [the guide](https://lacodda.github.io/efema/guides/without-a-server/#services-checked).
 ///
 /// Nothing in a bucket wakes a device that waits: a wait looks again every
 /// [`Bucket::POLL`].

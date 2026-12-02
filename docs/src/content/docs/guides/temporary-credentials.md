@@ -133,7 +133,8 @@ hour of the credentials is worth, and only together with the secret; use
 
 ## How this is checked
 
-Against a real STS: `AssumeRole` of MinIO, in CI on every push - two devices
+Against a real STS: `AssumeRole` of MinIO and of RustFS, in CI on every
+push - two devices
 syncing with temporary credentials while every byte to the bucket is
 searched for the secret and for the token outside its header; credentials
 the bucket refuses replaced on the same `Bucket`, with one refusal on the

@@ -21,13 +21,13 @@ A WebDAV share - a NAS, a hosted drive - can stand there too:
 ## What the bucket needs
 
 - **To refuse to create an object that is there.** Amazon S3 does, since
-  2024; MinIO does, and efema's tests run against it. Other services that
-  speak S3 differ, and some take the header and ignore it. efema finds out
+  2024, and so do the services [checked below](#services-checked) but one.
+  Some services that speak S3 take the header and ignore it. efema finds out
   before it writes anything: it creates the object `.efema-probe` - twice, if
   it was not there - and refuses to write to a bucket that lets the second
   creation through, rather than fork a stream there without a word.
 - **To show a write to every read after it**, listings included. Amazon S3
-  and MinIO do.
+  does, and so do the services checked below.
 - **A bucket for the app's streams** - or a prefix in one that several apps
   or people share. A stream lives under its name, at the bucket's root or
   under the prefix it is given.
@@ -37,6 +37,80 @@ The secret never leaves the device: each request carries a signature made
 with it (Signature Version 4). Credentials handed out for an hour - with a
 session token, replaced before they run out - are on
 [Temporary credentials](/efema/guides/temporary-credentials/).
+
+## Services checked
+
+On every push to efema, CI starts each of these services in its newest
+release and runs the bucket's tests against it - two devices syncing,
+writers at once, one batch sent from several places at once, every answer of
+an append lost on the way, a device that only reads, credentials held to a
+prefix, a bucket that is not there - and the first sync of a folder of 5080
+files, up and down:
+
+| Service | `If-None-Match: *` | On every push | Temporary credentials |
+| --- | --- | --- | --- |
+| [MinIO](https://github.com/minio/minio) | kept | every test, the first sync | its STS: every test, and credentials waited out until they run out |
+| [SeaweedFS](https://github.com/seaweedfs/seaweedfs) | kept | every test, the first sync | no STS |
+| [RustFS](https://github.com/rustfs/rustfs) | kept | every test, the first sync | its STS: every test, and credentials waited out until they run out |
+| [Versity Gateway](https://github.com/versity/versitygw) | kept | every test, the first sync | no STS |
+| [Garage](https://garagehq.deuxfleurs.fr) | **ignored** | that efema writes nothing there - no stream, no batch, the first sync refused | no STS |
+
+Garage, as of 2.6, takes the header and writes over what is there, so a
+second device could put its batch where the first one's is. efema finds that
+out with its probe, refuses to write there, and says why.
+
+Where the services differ, efema takes the difference in one way for all of
+them, with nothing to set - why, in
+[ADR 0025](https://github.com/lacodda/efema/blob/main/docs/adr/0025-a-bucket-is-checked-against-five-services-with-no-setting-per-service.md):
+
+- **A refusal that says no more than "not allowed".** Garage answers a wrong
+  secret so, and SeaweedFS a bucket that is not there - the same
+  `403 AccessDenied` as a write a device may not make. efema takes a refused
+  write for credentials that only read only when the same credentials can
+  read the bucket; otherwise the device is refused, and told the service's
+  reason.
+- **A session token refused in other words.** RustFS answers a token it does
+  not take with `400 InvalidRequest`, not with S3's codes for a token. A
+  request that carried a token and is refused so is a refusal of the
+  credentials: efema asks for the next ones and sends it again, as for any
+  credentials the bucket stopped taking.
+- **An object half made, in a listing.** RustFS lists an object that is
+  being written - by several devices at once, as an offer can be - as its
+  key with a `/` at the end. No key efema writes ends with one, so such a
+  listing is read again after a pause until the object is whole, rather
+  than read with the key left out: an offer left out could let a batch be
+  written twice.
+- **What an admin's credentials may do.** SeaweedFS makes a bucket that is
+  not there on the first write of an admin's credentials: give an app
+  credentials that are not an admin's, or a mistyped bucket becomes a new,
+  empty one. It grants a prefix as `Read:<bucket>/<prefix>/*` (and `Write:`,
+  `List:`) in its identities; Versity's gateway grants one by a bucket policy
+  that names the access key; MinIO and RustFS take the policy shown
+  [under a prefix](#under-a-prefix); Garage grants whole buckets only.
+
+What is checked is the address with the bucket as its path
+(`http://127.0.0.1:9000/<bucket>`); the form with the bucket as the host is
+signed by the same code, held to Amazon's own examples of the signature.
+
+**Run by hand too**, with mini-vault, the example app, against each of them
+on one machine: a laptop, a desktop and a phone whose credentials only read,
+through MinIO, SeaweedFS, RustFS and Versity's gateway - a conflict kept both
+ways, the three folders the same in the end - and the first sync into Garage
+refused, with its reason. **Not checked at all:** Amazon S3 and Cloudflare
+R2 - both document `If-None-Match: *` on a write, and the probe checks that
+it is refused once before efema writes; nothing here has run against either.
+
+The probe cannot see everything. It creates an object twice, one creation
+after the other; a service that checks the condition when a request arrives
+and writes when its body has arrived refuses that, and still lets two
+creations that start together both through - Apache's WebDAV does exactly
+that ([Through a WebDAV share](/efema/guides/through-a-webdav-share/)). For
+a service not in the table, run the bucket's tests against it before several
+devices write there: they take any bucket from the environment, as the head
+of [`tests/bucket.rs`](https://github.com/lacodda/efema/blob/main/crates/efema/tests/bucket.rs)
+says, and `writers_at_once_land_whole_batches_in_one_order` and
+`a_batch_sent_from_several_places_at_once_lands_once` are the ones that
+catch it.
 
 ## Open a stream
 
