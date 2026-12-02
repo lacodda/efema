@@ -1,5 +1,6 @@
-//! A stream in an S3 bucket, against a real S3 over a real socket: MinIO in
-//! CI, any bucket on a developer's machine.
+//! A stream in an S3 bucket, against a real S3 over a real socket: in CI,
+//! every service of the job `bucket`'s matrix; on a developer's machine,
+//! any bucket.
 //!
 //! The bucket comes from the environment - `EFEMA_TEST_BUCKET` (its address,
 //! `http://127.0.0.1:9000/efema-test`), `EFEMA_TEST_BUCKET_REGION`
@@ -11,10 +12,18 @@
 //! and `EFEMA_TEST_BUCKET_PREFIXED_SECRET` - and the service's STS,
 //! `EFEMA_TEST_BUCKET_STS` (`http://127.0.0.1:9000` for MinIO), which hands
 //! out temporary credentials to the same bucket when asked with the first
-//! key. Without it these tests say they are skipped
-//! and pass; with `EFEMA_TEST_BUCKET_REQUIRED` set they fail instead, so the
-//! CI job that runs them against MinIO cannot go green without a bucket.
-//! Every test writes streams of its own, under fresh names.
+//! key; empty, for a service that has none, the tests of temporary
+//! credentials say they are skipped. Without a bucket these tests say they
+//! are skipped and pass; with `EFEMA_TEST_BUCKET_REQUIRED` set they fail
+//! instead, so no job of the matrix can go green without a bucket.
+//!
+//! `EFEMA_TEST_BUCKET_CONDITION` says what the service does with
+//! `If-None-Match: *`, which the order of a stream stands on: `honoured`
+//! (if unset), or `ignored` - a service that takes the header and writes
+//! anyway. Against one that ignores it only
+//! [`the_condition_is_probed_and_a_service_that_ignores_it_is_not_written_to`]
+//! runs, and holds the bucket to writing nothing there; the rest say they
+//! are skipped. Every test writes streams of its own, under fresh names.
 
 mod common;
 
@@ -42,13 +51,27 @@ struct Settings {
     secret: String,
     reader: (String, String),
     prefixed: (String, String),
+    /// The service takes `If-None-Match` and ignores it.
+    ignores_condition: bool,
 }
 
 /// The prefix the prefixed credentials reach, and nothing else.
 const PREFIXED: &str = "prefixed";
 
 impl Settings {
+    /// The bucket, for a test that writes there: `None` when there is none
+    /// to test against, or its service ignores the condition.
     fn from_env() -> Option<Self> {
+        let at = Self::any()?;
+        if at.ignores_condition {
+            eprintln!("skipped: the service ignores If-None-Match, and the bucket writes nothing there");
+            return None;
+        }
+        Some(at)
+    }
+
+    /// The bucket, whatever its service does with the condition.
+    fn any() -> Option<Self> {
         let Ok(url) = std::env::var("EFEMA_TEST_BUCKET") else {
             assert!(
                 std::env::var_os("EFEMA_TEST_BUCKET_REQUIRED").is_none(),
@@ -58,13 +81,25 @@ impl Settings {
             return None;
         };
         let var = |name: &str| std::env::var(name).unwrap_or_else(|_| panic!("EFEMA_TEST_BUCKET needs {name}"));
+        let ignores_condition = match std::env::var("EFEMA_TEST_BUCKET_CONDITION").as_deref() {
+            Err(_) | Ok("honoured") => false,
+            Ok("ignored") => true,
+            Ok(other) => panic!("EFEMA_TEST_BUCKET_CONDITION is `honoured` or `ignored`, not `{other}`"),
+        };
+        // Where nothing is written, nothing is read back with other
+        // credentials.
+        let pair = |id: &str, secret: &str| match ignores_condition {
+            true => (String::new(), String::new()),
+            false => (var(id), var(secret)),
+        };
         Some(Self {
             url: url.parse().expect("EFEMA_TEST_BUCKET is an address"),
             region: std::env::var("EFEMA_TEST_BUCKET_REGION").unwrap_or_else(|_| "us-east-1".into()),
             id: var("EFEMA_TEST_BUCKET_KEY"),
             secret: var("EFEMA_TEST_BUCKET_SECRET"),
-            reader: (var("EFEMA_TEST_BUCKET_READER_KEY"), var("EFEMA_TEST_BUCKET_READER_SECRET")),
-            prefixed: (var("EFEMA_TEST_BUCKET_PREFIXED_KEY"), var("EFEMA_TEST_BUCKET_PREFIXED_SECRET")),
+            reader: pair("EFEMA_TEST_BUCKET_READER_KEY", "EFEMA_TEST_BUCKET_READER_SECRET"),
+            prefixed: pair("EFEMA_TEST_BUCKET_PREFIXED_KEY", "EFEMA_TEST_BUCKET_PREFIXED_SECRET"),
+            ignores_condition,
         })
     }
 
@@ -600,7 +635,7 @@ async fn credentials_the_bucket_does_not_take_are_refused() {
 #[tokio::test(flavor = "multi_thread")]
 async fn temporary_credentials_sync_and_keep_their_secret_at_home() {
     let Some(at) = Settings::from_env() else { return };
-    let sts = Sts::of(&at);
+    let Some(sts) = Sts::of(&at) else { return };
     let recorder = Proxy::start(at.upstream(), None).await;
     let stream = at.fresh("temporary");
     let (first, second) = (sts.assume_role().await, sts.assume_role().await);
@@ -628,9 +663,13 @@ async fn temporary_credentials_sync_and_keep_their_secret_at_home() {
     assert!(!printed.contains(&first.secret) && !printed.contains(&first.token), "{printed}");
     assert!(printed.contains(&first.id), "{printed}");
 
+    // Without the token there is none to have been refused: what the service
+    // says is what the device hears - that the credentials are not taken, or,
+    // from RustFS, that the request is not valid.
     let without_token = at.with(Credentials::new(&first.id, &first.secret));
     let (code, _) = refusal(without_token.read(&stream, None, 10).await);
-    assert_eq!(code, ProblemCode::Unauthorized);
+    let invalid = matches!(&code, ProblemCode::Other(c) if c == "InvalidRequest");
+    assert!(code == ProblemCode::Unauthorized || invalid, "{code:?}");
 }
 
 /// The bucket stops taking the credentials a device holds - here a session
@@ -640,7 +679,7 @@ async fn temporary_credentials_sync_and_keep_their_secret_at_home() {
 #[tokio::test(flavor = "multi_thread")]
 async fn credentials_the_bucket_stops_taking_are_replaced_on_the_same_bucket() {
     let Some(at) = Settings::from_env() else { return };
-    let sts = Sts::of(&at);
+    let Some(sts) = Sts::of(&at) else { return };
     let recorder = Proxy::start(at.upstream(), None).await;
     let stream = at.fresh("replaced");
     let (provider, asked) = Asking::new(move |turn| {
@@ -674,7 +713,8 @@ async fn credentials_the_bucket_stops_taking_are_replaced_on_the_same_bucket() {
 async fn credentials_nothing_replaces_are_refused_as_they_are() {
     let Some(at) = Settings::from_env() else { return };
     let recorder = Proxy::start(at.upstream(), None).await;
-    let handed = Sts::of(&at).assume_role().await;
+    let Some(sts) = Sts::of(&at) else { return };
+    let handed = sts.assume_role().await;
     let stream = at.fresh("refused");
 
     let held = at.through_with(recorder.addr, handed.not_taken());
@@ -703,7 +743,7 @@ async fn credentials_nothing_replaces_are_refused_as_they_are() {
 #[tokio::test(flavor = "multi_thread")]
 async fn credentials_about_to_run_out_are_replaced_before_a_request_is_refused() {
     let Some(at) = Settings::from_env() else { return };
-    let sts = Sts::of(&at);
+    let Some(sts) = Sts::of(&at) else { return };
     let recorder = Proxy::start(at.upstream(), None).await;
     let stream = at.fresh("ahead");
     let ids = Arc::new(Mutex::new(Vec::new()));
@@ -743,7 +783,7 @@ async fn credentials_about_to_run_out_are_replaced_before_a_request_is_refused()
 #[tokio::test(flavor = "multi_thread")]
 async fn a_provider_that_fails_sends_nothing_and_is_asked_again() {
     let Some(at) = Settings::from_env() else { return };
-    let sts = Sts::of(&at);
+    let Some(sts) = Sts::of(&at) else { return };
     let recorder = Proxy::start(at.upstream(), None).await;
     let stream = at.fresh("provider");
     let (provider, asked) = Asking::new(move |turn| {
@@ -779,7 +819,7 @@ async fn a_provider_that_fails_sends_nothing_and_is_asked_again() {
 #[ignore = "takes the quarter of an hour that the shortest credentials of STS last"]
 async fn credentials_that_ran_out_do_not_write_and_the_next_ones_do() {
     let Some(at) = Settings::from_env() else { return };
-    let sts = Sts::of(&at);
+    let Some(sts) = Sts::of(&at) else { return };
     let stream = at.fresh("ran-out");
     let first = sts.assume_role().await;
     let handed_at = Instant::now();
@@ -832,9 +872,12 @@ fn count(haystack: &[u8], needle: &[u8]) -> usize {
     haystack.windows(needle.len()).filter(|window| *window == needle).count()
 }
 
-/// How many requests through `proxy` the bucket refused as not allowed.
+/// How many requests through `proxy` the bucket refused - for the
+/// credentials, in these tests: `403` from most services, `400` from RustFS
+/// for a session token.
 fn refusals(proxy: &Proxy) -> usize {
-    count(&proxy.bytes.lock().unwrap(), b"HTTP/1.1 403 ")
+    let traffic = proxy.bytes.lock().unwrap();
+    [b"HTTP/1.1 400 ", b"HTTP/1.1 401 ", b"HTTP/1.1 403 "].iter().map(|status| count(&traffic, *status)).sum()
 }
 
 type Failure = Box<dyn std::error::Error + Send + Sync>;
@@ -904,14 +947,21 @@ impl Sts {
     /// The shortest STS hands credentials out for.
     const SHORTEST: Duration = Duration::from_secs(900);
 
-    fn of(at: &Settings) -> Self {
-        let url = std::env::var("EFEMA_TEST_BUCKET_STS").expect("EFEMA_TEST_BUCKET needs EFEMA_TEST_BUCKET_STS");
-        Self {
+    /// The STS beside the bucket - `None`, said to be skipped, where the
+    /// service has none.
+    fn of(at: &Settings) -> Option<Self> {
+        let url = std::env::var("EFEMA_TEST_BUCKET_STS")
+            .expect("EFEMA_TEST_BUCKET needs EFEMA_TEST_BUCKET_STS: the service's STS, or empty if it has none");
+        if url.is_empty() {
+            eprintln!("skipped: the service has no STS to hand out temporary credentials");
+            return None;
+        }
+        Some(Self {
             url: url.parse().expect("EFEMA_TEST_BUCKET_STS is an address"),
             region: at.region.clone(),
             id: at.id.clone(),
             secret: at.secret.clone(),
-        }
+        })
     }
 
     async fn assume_role(&self) -> Handed {
@@ -1073,9 +1123,11 @@ async fn credentials_that_reach_only_a_prefix_sync_within_it() {
     let (code, _) = refusal(at.bucket().read(&stream, None, 10).await);
     assert_eq!(code, ProblemCode::StreamNotFound);
 
-    // Outside it, the credentials neither write nor read.
+    // Outside it, the credentials neither write nor read - and are not
+    // taken for credentials that only read.
     let outside = at.prefixed();
-    assert!(!outside.limits().await.unwrap().write);
+    let (code, _) = refusal(outside.limits().await);
+    assert_eq!(code, ProblemCode::Forbidden);
     let (code, _) = refusal(outside.read(&at.fresh("outside"), None, 10).await);
     assert_eq!(code, ProblemCode::Forbidden);
 }
@@ -1122,6 +1174,56 @@ async fn a_stream_moves_from_a_relay_to_a_bucket_and_back() {
     on_laptop.push([b"five".as_slice()]).await.unwrap();
     let on_phone = phone.open(back.transport(), stream.as_str(), 1).await;
     assert_eq!(data(&drain(&on_phone).await), [b"five".as_slice()]);
+}
+
+/// What the service does with `If-None-Match: *`, held to what the run says
+/// it does. One that keeps it is written to. One that takes the header and
+/// writes anyway - Garage, as of 2.6 - lets the probe be created twice, and
+/// the bucket finds that out and writes nothing there: no record and no
+/// batch, through the transport or from a device. And on either, credentials
+/// the service does not take are refused, not taken for ones that only read.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_condition_is_probed_and_a_service_that_ignores_it_is_not_written_to() {
+    let Some(at) = Settings::any() else { return };
+    let wrong = at.with(Credentials::new(&at.id, "not the secret"));
+    let (code, _) = refusal(wrong.limits().await);
+    assert!(matches!(code, ProblemCode::Unauthorized | ProblemCode::Forbidden), "{code:?}");
+    if !at.ignores_condition {
+        assert!(at.bucket().limits().await.unwrap().write, "the probe found the condition ignored");
+        return;
+    }
+    let stream = at.fresh("ignored");
+    let refused = at.bucket().limits().await.unwrap_err();
+    assert!(
+        matches!(&refused, efema::TransportError::NotProtocol { reason, .. } if reason.contains("does not honour If-None-Match")),
+        "{refused}"
+    );
+    let refused = at.bucket().append(&stream, &batch(&[b"x"], None)).await.unwrap_err();
+    assert!(matches!(refused, efema::TransportError::NotProtocol { .. }), "{refused}");
+    let refused = Device::new().try_open(at.bucket(), stream.as_str(), 1, Secret::Passphrase(PASSPHRASE)).await;
+    assert!(matches!(&refused, Err(Error::Transport(efema::TransportError::NotProtocol { .. }))), "{refused:?}");
+    let (code, _) = refusal(at.bucket().read(&stream, None, 10).await);
+    assert_eq!(code, ProblemCode::StreamNotFound, "a stream was started where its order cannot be kept");
+}
+
+/// A bucket that is not there - its name mistyped - is refused: as not
+/// there, or as not allowed where the service says no more (SeaweedFS, to
+/// credentials that may not make buckets). It is never taken for a bucket
+/// the credentials only read.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_bucket_that_is_not_there_is_not_taken_for_one_that_only_reads() {
+    let Some(at) = Settings::from_env() else { return };
+    let mut url = at.url.clone();
+    let path = format!("{}-not-there", url.path().trim_end_matches('/'));
+    url.set_path(&path);
+    for credentials in [at.credentials(), Credentials::new(&at.reader.0, &at.reader.1)] {
+        let bucket = Bucket::new(url.as_str(), &at.region, credentials).unwrap();
+        let (code, _) = refusal(bucket.limits().await);
+        assert!(matches!(code, ProblemCode::NotFound | ProblemCode::Forbidden), "{code:?}");
+        let refused =
+            Device::new().try_open(bucket, at.fresh("nowhere").as_str(), 1, Secret::Passphrase(PASSPHRASE)).await;
+        assert!(matches!(&refused, Err(Error::Transport(efema::TransportError::Refused { .. }))), "{refused:?}");
+    }
 }
 
 /// A service that takes `If-None-Match` and ignores it - every PUT a

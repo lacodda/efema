@@ -1,0 +1,21 @@
+name: An S3 service to test against
+description: >
+  Starts one S3 service on 127.0.0.1:9000 - MinIO, SeaweedFS, RustFS, Versity's
+  gateway or Garage, each its newest release - with the bucket the tests write
+  to and the credentials they need, and says them to the steps after it in the
+  EFEMA_TEST_BUCKET_* variables that tests/bucket.rs reads. Each service has a
+  script of its own beside this file.
+
+inputs:
+  service:
+    description: MinIO, SeaweedFS, RustFS, Versity or Garage.
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - name: Start ${{ inputs.service }}
+      shell: bash
+      env:
+        SERVICE: ${{ inputs.service }}
+      run: bash "$GITHUB_ACTION_PATH/${SERVICE,,}.sh"
