@@ -23,6 +23,19 @@ A release is added with:
 $ git cliff --unreleased --tag vX.Y.Z --prepend CHANGELOG.md
 ```
 
+## [0.12.0] - 2026-12-02
+
+### Features
+
+- Keep a stream on a WebDAV share
+- Sync and copy through a WebDAV share
+
+### Documentation
+
+- Show the server upgrade to 0.11.0 as it printed
+- Add the WebDAV share guide and ADR 0024
+- Name the share in the layout part of the format
+
 ## [0.11.0] - 2026-11-24
 
 ### Features
