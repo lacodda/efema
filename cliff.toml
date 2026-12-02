@@ -15,7 +15,8 @@ history by [git-cliff](https://git-cliff.org).
 
 What a device writes is a contract of five parts, each with a version of its
 own: the protocol (1, paths under `/v1`), the sealed blob and the lock (1),
-the entry (2), the key entry (1) and a stream's layout in a bucket (1) - see
+the entry (2), the key entry (1) and a stream's layout in a bucket or on
+a WebDAV share (1) - see
 https://lacodda.github.io/efema/reference/format/. A change to any of them is
 a new version of that part, with a "Breaking Changes" section here and the way
 across, or a plain statement that there is none. The relay's database and the

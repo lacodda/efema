@@ -16,7 +16,7 @@ may change. The pages linked from each part give the bytes.
 | A sealed blob and a lock, of `lacodda-seal` | <!-- SEAL -->1 | the second byte of each | [Sealing](/efema/concepts/sealing/#a-sealed-entry) |
 | An entry: what a sealed entry holds | <!-- ENTRY -->2 | the first byte inside the seal; the codec, the third part of it, has numbers of its own | [Sealing](/efema/concepts/sealing/#a-sealed-entry) |
 | A key entry: the stream's key, locked, and the key's seal over the lock | <!-- KEY_ENTRY -->1 | the domains `efema/stream-key/v1` and `efema/key-entry/v1` | [Sealing](/efema/concepts/sealing/#a-key-entry) |
-| A stream in a bucket | <!-- LAYOUT -->1 | the stream's record, `format` | [A stream in a bucket](/efema/reference/bucket/) |
+| A stream in a bucket or on a share | <!-- LAYOUT -->1 | the stream's record, `format` | [A stream in a bucket or on a share](/efema/reference/bucket/) |
 
 Entry format `1` was efema 0.2's. Its number stays taken: an entry in it does
 not open.
@@ -46,7 +46,7 @@ in front of it.
 | Part | What the efema client says |
 | --- | --- |
 | an entry, its codec, a sealed blob, a lock | `Error::NewerFormat`, with the part, the version and the entry's position |
-| a stream in a bucket | `Error::NewerFormat`, with `Part::Layout` and no position: the layout is the whole stream's |
+| a stream in a bucket or on a share | `Error::NewerFormat`, with `Part::Layout` and no position: the layout is the whole stream's |
 | the protocol | a relay that speaks only a newer one answers `/v1` with `not_found` |
 
 A version lower than any a reader knows is not one: an entry, a blob or a
