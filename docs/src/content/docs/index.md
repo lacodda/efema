@@ -59,7 +59,8 @@ or another service that speaks S3. The devices keep the stream in it
 themselves, in the same one order, under the same seal - every batch created
 in its place only if nothing is there yet, so two devices can never write one
 place twice. [Without a server](/efema/guides/without-a-server/) has how, and
-what changes against a relay.
+what changes against a relay. A WebDAV share - a NAS, a hosted drive - can
+stand there as well: [Through a WebDAV share](/efema/guides/through-a-webdav-share/).
 
 ## What it does not do
 

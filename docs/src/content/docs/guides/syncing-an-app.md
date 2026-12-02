@@ -1,6 +1,6 @@
 ---
 title: Syncing an app
-description: Use the efema client library in a Rust app - open a stream through a relay or a bucket, push changes, pull and acknowledge, wait for news, keep working when the network breaks, change the passphrase, and handle what can go wrong.
+description: Use the efema client library in a Rust app - open a stream through a relay, a bucket or a WebDAV share, push changes, pull and acknowledge, wait for news, keep working when the network breaks, change the passphrase, and handle what can go wrong.
 ---
 
 The [`efema`](https://docs.rs/efema) crate is what an app links to. It seals
@@ -50,7 +50,9 @@ let notes = Client::open(
 
 **No relay to run?** `Bucket` takes the place of `Relay` - an S3 bucket and
 its credentials - and everything on this page holds for it as it stands:
-[Without a server](/efema/guides/without-a-server/).
+[Without a server](/efema/guides/without-a-server/). So does `WebDav`, a
+folder on a share and a login to it:
+[Through a WebDAV share](/efema/guides/through-a-webdav-share/).
 
 An app that does not want to ask for the passphrase on every start can keep
 the key - `notes.key().to_bytes()` - where it keeps its most private data, and

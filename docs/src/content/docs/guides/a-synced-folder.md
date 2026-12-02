@@ -1,6 +1,6 @@
 ---
 title: A synced folder
-description: mini-vault, the example app - a folder of files kept the same on several devices through a relay or a bucket, merging included.
+description: mini-vault, the example app - a folder of files kept the same on several devices through a relay, a bucket or a WebDAV share, merging included.
 ---
 
 `mini-vault` is a small, complete app on top of the client library: it keeps a
@@ -33,6 +33,9 @@ bucket - and the credentials come from `AWS_ACCESS_KEY_ID` and
 `AWS_SECRET_ACCESS_KEY`, with `AWS_SESSION_TOKEN` when they are
 [temporary ones](/efema/guides/temporary-credentials/). The same run through a bucket is on
 [Without a server](/efema/guides/without-a-server/#a-folder-through-a-bucket).
+Through a WebDAV share, `--dav` and `--dav-user` take its place, with the
+password in `MINI_VAULT_DAV_PASSWORD`:
+[Through a WebDAV share](/efema/guides/through-a-webdav-share/#a-folder-through-a-share).
 
 Each keeps its folder in sync until stopped: it sends what changed in the
 folder and applies what other devices sent, woken by the relay as soon as

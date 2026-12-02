@@ -90,8 +90,9 @@ SEQ  EPOCH      SIZE  HASH
   once. A device's cursor moves only when the app says it applied what it
   read.
 - **Or no server at all.** An S3 bucket - Amazon's, a MinIO of your own, or
-  another service that speaks S3 - takes the relay's place: the devices keep
-  the stream there themselves, in the same one order, under the same seal.
+  another service that speaks S3 - or a folder on a WebDAV share takes the
+  relay's place: the devices keep the stream there themselves, in the same
+  one order, under the same seal.
 - **One `doctor`** for every app built on it.
 
 ## Install
@@ -131,8 +132,9 @@ $ cargo add efema
 
 Then [Getting started](https://lacodda.github.io/efema/getting-started/) for
 the relay, [Syncing an app](https://lacodda.github.io/efema/guides/syncing-an-app/)
-for the client, and [Without a server](https://lacodda.github.io/efema/guides/without-a-server/)
-for a bucket in the relay's place.
+for the client, [Without a server](https://lacodda.github.io/efema/guides/without-a-server/)
+for a bucket in the relay's place and [Through a WebDAV share](https://lacodda.github.io/efema/guides/through-a-webdav-share/)
+for a share.
 
 ## Documentation
 

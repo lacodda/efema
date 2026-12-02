@@ -15,6 +15,9 @@ created under its first position that way, so two devices can never put two
 batches in one place. [A stream in a bucket](/efema/reference/bucket/) has the
 whole layout.
 
+A WebDAV share - a NAS, a hosted drive - can stand there too:
+[Through a WebDAV share](/efema/guides/through-a-webdav-share/).
+
 ## What the bucket needs
 
 - **To refuse to create an object that is there.** Amazon S3 does, since
@@ -237,6 +240,8 @@ bucket's owner can and cannot do.
   and what each holds.
 - [Temporary credentials](/efema/guides/temporary-credentials/) - a session
   token, and credentials replaced before they run out.
+- [Through a WebDAV share](/efema/guides/through-a-webdav-share/) - a folder
+  on a share in the bucket's place.
 - [Moving a stream](/efema/guides/moving-a-stream/) - from a relay into a
   bucket, or back, with the devices going on from where they stood.
 - [Syncing an app](/efema/guides/syncing-an-app/) - the client library.

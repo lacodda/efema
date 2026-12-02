@@ -1,10 +1,11 @@
 ---
 title: Moving a stream
-description: Copy a stream to another relay, another space or a bucket - and back - with every device going on from where it stood, nothing read twice and nothing written twice.
+description: Copy a stream to another relay, another space, a bucket or a WebDAV share - and back - with every device going on from where it stood, nothing read twice and nothing written twice.
 ---
 
-A stream can move: from a relay to a bucket, from a bucket to a relay, from
-one relay to another, or into another space of the same relay. `efema::copy`
+A stream can move: from a relay to a bucket or a WebDAV share, from either
+of them to a relay or to each other, from one relay to another, or into
+another space of the same relay. `efema::copy`
 writes every batch of it to the new place at the position it has, so what
 each device holds on to holds there too:
 
@@ -16,7 +17,8 @@ each device holds on to holds there too:
 
 Nothing is opened on the way. The entries go sealed, byte for byte: a copy
 takes no key of the stream, only an access key that reads the old place - or
-credentials that read the bucket - and one that writes the new.
+credentials that read the bucket, a login that reads the share - and one that
+writes the new.
 
 ## In an app
 
@@ -57,7 +59,9 @@ what its own data has that the stream lacks
 ## With the example app
 
 `mini-vault copy` copies the folder's stream to `--to-relay` (with the key in
-`MINI_VAULT_TO_KEY`) or to `--to-bucket` (`--to-region`, `--to-prefix`). Here
+`MINI_VAULT_TO_KEY`), to `--to-bucket` (`--to-region`, `--to-prefix`) or to
+`--to-dav` (`--to-dav-user` and `MINI_VAULT_TO_DAV_PASSWORD`, when they are
+not the share's the stream comes from). Here
 a folder synced by three devices moves from a relay into a bucket, under the
 prefix `apps/vault`; the phone moves last, and writes to the relay in
 between:
@@ -115,5 +119,7 @@ the same limits every batch fits.
   restore.
 - [Without a server](/efema/guides/without-a-server/) - syncing through a
   bucket, under a prefix of it.
+- [Through a WebDAV share](/efema/guides/through-a-webdav-share/) - syncing
+  through a folder on a share.
 - [Protocol](/efema/reference/protocol/#a-batch-in-its-place) - the batch that
   says where it goes, and the entry that says where its batch ends.
