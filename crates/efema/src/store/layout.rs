@@ -1,27 +1,35 @@
-//! Where a stream lives in a bucket, object by object, and what each object
-//! holds. The keys are the bucket's own, or under a prefix the bucket was
-//! given - `apps/notes/` before each.
+//! Where a stream lives in a bucket or on a WebDAV share, object by object,
+//! and what each object holds. The keys are below wherever the store was
+//! pointed - a bucket's root, a prefix in it (`apps/notes/` before each), or
+//! a share's folder.
 //!
 //! ```text
-//! .efema-probe                          efema's check that the bucket refuses to create an object twice
+//! .efema-probe                          efema's check that the store refuses to create an object twice
 //! <stream>/stream                       the stream's incarnation: its identity, created once
 //! <stream>/<id>/b/<first, from nines>   a batch, under the position of its first entry
 //! <stream>/<id>/o/<batch key>/<first>   an offer: the batch was put at that position
 //! ```
 //!
 //! A batch is created under its first position only if no object is there
-//! yet (`If-None-Match: *`), so two batches can never take one place, and the
-//! next place is always the one after the last batch's last entry: a stream
-//! in a bucket has no gaps and no batch in half, with no transaction and no
-//! one in between. The position's digits are written from nine - each digit
-//! `d` as `9 - d` - so a listing, which goes in the order of the keys, starts
-//! from the newest batch: the newest one, or the one that holds any
-//! position, is the first key of one listing.
+//! yet, so two batches can never take one place, and the next place is
+//! always the one after the last batch's last entry: a stream has no gaps and
+//! no batch in half, with no transaction and no one in between. The
+//! position's digits are written from nine - each digit `d` as `9 - d` - so
+//! a listing, which goes in the order of the keys, starts from the newest
+//! batch: the newest one, or the one that holds any position, is the first
+//! key of one listing.
 //!
 //! An offer is written before every attempt to put a batch in a place. A
 //! batch can only be where one of its offers says, so a batch sent again -
 //! its answer lost on the way back - is found by its key, and not written
 //! twice.
+//!
+//! A bucket creates an object only if none is there with `If-None-Match: *`.
+//! A share has no such write it can be held to, so there each object created
+//! once - the probe, the record, a batch - is a collection under its key,
+//! holding the object as [`BODY`]: filled under [`TEMP`], where nothing
+//! reads, and moved into place whole (`MOVE` with `Overwrite: F`). The
+//! offers are plain files on a share as in a bucket.
 
 use efema_proto::wire::{Batch, Entry};
 use efema_proto::{Epoch, Hash, StreamId, StreamName, chain};
@@ -30,9 +38,16 @@ use minicbor::{Decode, Encode};
 /// The object efema creates twice to see the second creation refused.
 pub(crate) const PROBE: &str = ".efema-probe";
 
-/// What the probe holds, for whoever comes across it in the bucket.
-pub(crate) const PROBE_TEXT: &str = "efema creates this object again from time to time, to check that the bucket refuses to: \
+/// What the probe holds, for whoever comes across it in the bucket or on the
+/// share.
+pub(crate) const PROBE_TEXT: &str = "efema creates this object again from time to time, to check that it cannot be created twice: \
      the order of every stream here stands on that.\n";
+
+/// On a share, the file in an object's collection that holds the object.
+pub(crate) const BODY: &str = "body";
+
+/// On a share, where an object is filled before it is moved into place.
+pub(crate) const TEMP: &str = ".efema-temp";
 
 /// The layout this release writes and reads. A stream written in another is
 /// not read as this one.
@@ -279,6 +294,10 @@ mod tests {
         says("| `<stream>/<id>/b/<first, from nines>` |");
         says("| `<stream>/<id>/o/<batch key>/<first>` |");
         says(&format!("| `{}` |", crate::bucket::sign::TOKEN));
+        // The share's form.
+        says(&format!("holding the object as the file `{BODY}`"));
+        says(&format!("makes the collection `{TEMP}/<name>/`"));
+        says("`Overwrite: F`");
         for header in [LAST, EPOCH, LINK, KEY] {
             says(&format!("| `{header}` |"));
         }

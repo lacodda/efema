@@ -16,8 +16,8 @@ use efema_proto::{AccessKey, Cursor, Epoch, Hash, StreamId, StreamName, chain};
 use lacodda_seal::{Key, LockedKey};
 
 use crate::DeviceId;
-use crate::bucket::layout::{self, Record, Stored};
 use crate::envelope::{self, Compression, KEY_CONTEXT, KeyEntry, Opened};
+use crate::store::layout::{self, Record, Stored};
 
 /// One case: its fields in the order the file gives them.
 struct Case(Vec<(String, String)>);

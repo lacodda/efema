@@ -78,7 +78,7 @@ fn the_format_page_gives_each_part_at_the_version_the_code_reads() {
         ("SEAL", "crates/lacodda-seal/src/lib.rs", "const VERSION: u8 = 1;", 1),
         ("ENTRY", "crates/efema/src/envelope.rs", "const FORMAT: u8 = 2;", 2),
         ("KEY_ENTRY", "crates/efema/src/envelope.rs", "b\"efema/key-entry/v1\"", 1),
-        ("LAYOUT", "crates/efema/src/bucket/layout.rs", "pub(crate) const FORMAT: u32 = 1;", 1),
+        ("LAYOUT", "crates/efema/src/store/layout.rs", "pub(crate) const FORMAT: u32 = 1;", 1),
     ] {
         assert!(read(source).contains(code), "`{code}` moved in {source}");
         assert!(

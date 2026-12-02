@@ -102,6 +102,51 @@ jobs:
           test -n "$AWS_SESSION_TOKEN" -a "$AWS_ACCESS_KEY_ID" != "$EFEMA_TEST_BUCKET_KEY"
           cargo run --release -p mini-vault --example first-sync -- --bucket "$EFEMA_TEST_BUCKET" --region us-east-1 --limit 30
 
+  # The WebDAV transport against real shares (.github/actions/webdav):
+  # Apache's mod_dav, the server under many a NAS and hosted drive and the
+  # one whose `If-None-Match` lets two uploads into one name (ADR 0024), and
+  # rclone's, written apart from it. EFEMA_TEST_DAV_REQUIRED makes a missing share a failure here, as
+  # EFEMA_TEST_BUCKET_REQUIRED does a missing bucket: the move between a
+  # share and a bucket runs against MinIO beside it. The first sync goes
+  # through the same share, held to the relay's limit.
+  webdav:
+    name: webdav (Apache)
+    runs-on: ubuntu-latest
+    env:
+      EFEMA_TEST_DAV: http://127.0.0.1:8080/efema-test
+      EFEMA_TEST_DAV_USER: efema-ci
+      EFEMA_TEST_DAV_PASSWORD: not-a-secret-a-throwaway-apache
+      EFEMA_TEST_DAV_READER_USER: efema-reader
+      EFEMA_TEST_DAV_READER_PASSWORD: not-a-secret-either
+      EFEMA_TEST_DAV_REQUIRED: "1"
+      EFEMA_TEST_BUCKET: http://127.0.0.1:9000/efema-test
+      EFEMA_TEST_BUCKET_REGION: us-east-1
+      EFEMA_TEST_BUCKET_KEY: efema-ci
+      EFEMA_TEST_BUCKET_SECRET: not-a-secret-a-throwaway-minio
+      EFEMA_TEST_BUCKET_READER_KEY: efema-reader
+      EFEMA_TEST_BUCKET_READER_SECRET: not-a-secret-either
+      EFEMA_TEST_BUCKET_PREFIXED_KEY: efema-prefixed
+      EFEMA_TEST_BUCKET_PREFIXED_SECRET: not-a-secret-at-all
+      EFEMA_TEST_BUCKET_REQUIRED: "1"
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: ./.github/actions/webdav
+      - uses: ./.github/actions/minio
+      - name: Test against the share
+        run: cargo test -p efema --test webdav
+      - name: Test against a second server, rclone's
+        env:
+          EFEMA_TEST_DAV: http://127.0.0.1:8081/efema-test
+          EFEMA_TEST_DAV_READER_USER: ""
+        run: cargo test -p efema --test webdav
+      - name: 5080 files up and down through the share
+        env:
+          FIRST_SYNC_DAV_USER: ${{ env.EFEMA_TEST_DAV_USER }}
+          FIRST_SYNC_DAV_PASSWORD: ${{ env.EFEMA_TEST_DAV_PASSWORD }}
+        run: cargo run --release -p mini-vault --example first-sync -- --dav "$EFEMA_TEST_DAV/first-sync" --limit 30
+
   # Credentials that run out, at the pace the service sets: STS hands nothing
   # out for less than a quarter of an hour, so the one test that waits for
   # real credentials to run out takes that long - and has this job to itself,
@@ -182,6 +227,7 @@ jobs:
       - first-sync
       - bucket
       - bucket-credentials
+      - webdav
       - msrv
       - vectors
     runs-on: ubuntu-latest

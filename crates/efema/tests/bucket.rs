@@ -24,7 +24,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
-use common::{Device, NEW_PASSPHRASE, PASSPHRASE, TestRelay, contains, data, drain, name, noise};
+use common::{Device, NEW_PASSPHRASE, PASSPHRASE, Proxy, TestRelay, contains, data, drain, name, noise};
 use efema::wire::{Batch, Entry, ProblemCode, Watch};
 use efema::{
     Bucket, Compression, Credentials, CredentialsProvider, Cursor, Epoch, Error, Secret, StreamId, StreamName,
@@ -32,7 +32,6 @@ use efema::{
 };
 use lacodda_tear::{Cut, Direction, Tear};
 use sha2::{Digest, Sha256};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::Barrier;
 
 /// The bucket the tests write to.
@@ -1154,64 +1153,4 @@ async fn a_bucket_that_lets_an_object_be_created_twice_is_not_written_to() {
     assert!(matches!(refused, efema::TransportError::NotProtocol { .. }), "{refused}");
     let puts = puts.lock().unwrap().clone();
     assert!(!puts.is_empty() && puts.iter().all(|path| path == "/lying/.efema-probe"), "{puts:?}");
-}
-
-/// A proxy on this machine that keeps every byte it passes, both ways - and,
-/// given a pair, swaps the first for the second in what comes back.
-struct Proxy {
-    addr: SocketAddr,
-    bytes: Arc<Mutex<Vec<u8>>>,
-    swaps: Arc<Mutex<usize>>,
-}
-
-type Swap = (&'static [u8], &'static [u8]);
-
-impl Proxy {
-    async fn start(upstream: SocketAddr, swap: Option<Swap>) -> Self {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        let (bytes, swaps) = (Arc::new(Mutex::new(Vec::new())), Arc::new(Mutex::new(0)));
-        let (kept, swapped) = (bytes.clone(), swaps.clone());
-        tokio::spawn(async move {
-            while let Ok((client, _)) = listener.accept().await {
-                let server = tokio::net::TcpStream::connect(upstream).await.unwrap();
-                let (client_read, client_write) = client.into_split();
-                let (server_read, server_write) = server.into_split();
-                tokio::spawn(pass(client_read, server_write, kept.clone(), None, swapped.clone()));
-                tokio::spawn(pass(server_read, client_write, kept.clone(), swap, swapped.clone()));
-            }
-        });
-        Self { addr, bytes, swaps }
-    }
-
-    fn swapped(&self) -> bool {
-        *self.swaps.lock().unwrap() > 0
-    }
-}
-
-async fn pass(
-    mut from: impl AsyncReadExt + Unpin,
-    mut to: impl AsyncWriteExt + Unpin,
-    kept: Arc<Mutex<Vec<u8>>>,
-    swap: Option<Swap>,
-    swaps: Arc<Mutex<usize>>,
-) {
-    let mut buffer = vec![0; 64 * 1024];
-    while let Ok(read) = from.read(&mut buffer).await {
-        if read == 0 {
-            break;
-        }
-        let mut piece = buffer[..read].to_vec();
-        if let Some((this, that)) = swap
-            && let Some(at) = piece.windows(this.len()).position(|window| window.eq_ignore_ascii_case(this))
-        {
-            piece.splice(at..at + this.len(), that.iter().copied());
-            *swaps.lock().unwrap() += 1;
-        }
-        if to.write_all(&piece).await.is_err() {
-            break;
-        }
-        kept.lock().unwrap().extend_from_slice(&piece);
-    }
-    let _ = to.shutdown().await;
 }

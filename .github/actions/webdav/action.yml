@@ -1,0 +1,94 @@
+name: WebDAV shares to test against
+description: >
+  Starts Apache's mod_dav on 127.0.0.1:8080 with the folder the tests write
+  under, a user that reads and writes it and a user that only reads it - and
+  rclone's WebDAV server on 127.0.0.1:8081 with the same folder and the first
+  user. Reads the logins from the job's EFEMA_TEST_DAV_* variables.
+
+runs:
+  using: composite
+  steps:
+    # Apache as many a NAS and hosted drive runs it: mod_dav on its file
+    # system, Basic authentication, and a `<Limit>` that lets the second user
+    # read and not write. The folder the tests write under is made here, as a
+    # share's owner makes the folder they hand out.
+    - name: Start Apache with mod_dav
+      shell: bash
+      run: |
+        mkdir -p "$RUNNER_TEMP/webdav"
+        cat > "$RUNNER_TEMP/webdav/dav.conf" <<CONF
+        ServerRoot "/usr/local/apache2"
+        Listen 80
+        LoadModule mpm_event_module modules/mod_mpm_event.so
+        LoadModule authn_file_module modules/mod_authn_file.so
+        LoadModule authn_core_module modules/mod_authn_core.so
+        LoadModule authz_user_module modules/mod_authz_user.so
+        LoadModule authz_core_module modules/mod_authz_core.so
+        LoadModule auth_basic_module modules/mod_auth_basic.so
+        LoadModule mime_module modules/mod_mime.so
+        LoadModule log_config_module modules/mod_log_config.so
+        LoadModule unixd_module modules/mod_unixd.so
+        LoadModule dav_module modules/mod_dav.so
+        LoadModule dav_fs_module modules/mod_dav_fs.so
+        LoadModule dav_lock_module modules/mod_dav_lock.so
+        User daemon
+        Group daemon
+        ServerName localhost
+        ErrorLog /proc/self/fd/2
+        LogFormat "%h %u \"%r\" %>s %b" common
+        CustomLog /proc/self/fd/1 common
+        DavLockDB /usr/local/apache2/var/DavLock
+        DocumentRoot "/dav"
+        <Directory "/dav">
+            Dav On
+            AuthType Basic
+            AuthName "efema test"
+            AuthUserFile /usr/local/apache2/conf/users
+            <Limit GET HEAD OPTIONS PROPFIND>
+                Require user $EFEMA_TEST_DAV_USER $EFEMA_TEST_DAV_READER_USER
+            </Limit>
+            <LimitExcept GET HEAD OPTIONS PROPFIND>
+                Require user $EFEMA_TEST_DAV_USER
+            </LimitExcept>
+        </Directory>
+        CONF
+        cat > "$RUNNER_TEMP/webdav/start.sh" <<'START'
+        set -e
+        mkdir -p "/dav/$FOLDER" /usr/local/apache2/var
+        chown -R daemon:daemon /dav /usr/local/apache2/var
+        htpasswd -bc /usr/local/apache2/conf/users "$WRITER" "$WRITER_PASSWORD"
+        htpasswd -b /usr/local/apache2/conf/users "$READER" "$READER_PASSWORD"
+        exec httpd -f /usr/local/apache2/conf/dav.conf -DFOREGROUND
+        START
+        docker run -d --name webdav -p 127.0.0.1:8080:80 \
+          -e FOLDER="${EFEMA_TEST_DAV##*/}" \
+          -e WRITER="$EFEMA_TEST_DAV_USER" -e WRITER_PASSWORD="$EFEMA_TEST_DAV_PASSWORD" \
+          -e READER="$EFEMA_TEST_DAV_READER_USER" -e READER_PASSWORD="$EFEMA_TEST_DAV_READER_PASSWORD" \
+          -v "$RUNNER_TEMP/webdav/dav.conf:/usr/local/apache2/conf/dav.conf:ro" \
+          -v "$RUNNER_TEMP/webdav/start.sh:/start.sh:ro" \
+          httpd:2.4 sh /start.sh
+        for _ in $(seq 60); do
+          code="$(curl -s -o /dev/null -w '%{http_code}' -u "$EFEMA_TEST_DAV_USER:$EFEMA_TEST_DAV_PASSWORD" -X PROPFIND -H 'Depth: 0' "$EFEMA_TEST_DAV/")"
+          [ "$code" = 207 ] && exit 0
+          sleep 1
+        done
+        docker logs webdav
+        exit 1
+    # A second server, written apart from Apache: Go's x/net/webdav, under
+    # rclone. It holds a name while a request on it lasts and refuses a
+    # second one with `423` - what the client sends again. One login only.
+    - name: Start rclone's WebDAV server
+      shell: bash
+      run: |
+        docker run -d --name rclone -p 127.0.0.1:8081:8080 \
+          -e FOLDER="${EFEMA_TEST_DAV##*/}" \
+          -e WRITER="$EFEMA_TEST_DAV_USER" -e WRITER_PASSWORD="$EFEMA_TEST_DAV_PASSWORD" \
+          --entrypoint sh rclone/rclone:1.76 \
+          -c 'mkdir -p "/data/$FOLDER" && exec rclone serve webdav /data --addr :8080 --user "$WRITER" --pass "$WRITER_PASSWORD"'
+        for _ in $(seq 60); do
+          code="$(curl -s -o /dev/null -w '%{http_code}' -u "$EFEMA_TEST_DAV_USER:$EFEMA_TEST_DAV_PASSWORD" -X PROPFIND -H 'Depth: 0' "http://127.0.0.1:8081/${EFEMA_TEST_DAV##*/}/")"
+          [ "$code" = 207 ] && exit 0
+          sleep 1
+        done
+        docker logs rclone
+        exit 1

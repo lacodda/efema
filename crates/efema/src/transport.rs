@@ -16,9 +16,10 @@ use crate::Part;
 
 /// A way to reach streams.
 ///
-/// [`Relay`](crate::Relay) is the one this release ships: an efema relay over
-/// HTTP. Every method takes `&self` and may be called from several tasks at
-/// once.
+/// This release ships three: [`Relay`](crate::Relay), an efema relay over
+/// HTTP; [`Bucket`](crate::Bucket), a stream kept in an S3 bucket; and
+/// [`WebDav`](crate::WebDav), a stream kept on a WebDAV share. Every method
+/// takes `&self` and may be called from several tasks at once.
 pub trait Transport: Send + Sync + 'static {
     /// Where this transport leads, for people: shown by
     /// [`Client::doctor`](crate::Client::doctor).

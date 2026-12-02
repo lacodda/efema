@@ -17,14 +17,17 @@
 //!   each stream the cursor, the locked key and what waits to be sent. One
 //!   file per device.
 //! - [`Relay`] - the relay to talk to, with the [`AccessKey`] its operator
-//!   handed out; it implements [`Transport`].
+//!   handed out; it implements [`Transport`]. Without a relay, a [`Bucket`]
+//!   of S3 or a [`WebDav`] share takes its place: the devices keep the
+//!   stream there themselves.
 //! - [`Client`] - one device's view of one stream: [`push`](Client::push),
 //!   [`send`](Client::send), [`pull`](Client::pull), [`ack`](Client::ack),
 //!   [`wait`](Client::wait),
 //!   [`change_passphrase`](Client::change_passphrase), and
 //!   [`doctor`](Client::doctor) to report on all of it.
-//! - [`copy`] - a stream moved to another relay or bucket, every batch at the
-//!   position it had, so each device goes on there from where it stood.
+//! - [`copy`] - a stream moved to another relay, bucket or share, every batch
+//!   at the position it had, so each device goes on there from where it
+//!   stood.
 //!
 //! # Access
 //!
@@ -96,9 +99,11 @@ mod error;
 mod relay;
 mod stall;
 mod state;
+mod store;
 mod transport;
 #[cfg(test)]
 mod vectors;
+mod webdav;
 
 pub use bucket::{Bucket, Credentials, CredentialsProvider};
 pub use client::{Client, Pulled, Received, Secret, Sent};
@@ -113,6 +118,7 @@ pub use relay::{InvalidUrl, Relay};
 pub use stall::STALL;
 pub use state::{DeviceId, Queue, State};
 pub use transport::{Transport, TransportError};
+pub use webdav::WebDav;
 
 /// The wire format and the hash chain, for writing a [`Transport`].
 pub use efema_proto::{chain, wire};

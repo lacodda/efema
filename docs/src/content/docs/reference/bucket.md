@@ -1,11 +1,13 @@
 ---
-title: A stream in a bucket
-description: Layout 1 of a stream kept in an S3 bucket - the objects, their keys and bodies, the metadata, and how a batch is appended, read and waited for without a server.
+title: A stream in a bucket or on a share
+description: Layout 1 of a stream kept in an S3 bucket or on a WebDAV share - the objects, their keys and bodies, the metadata, and how a batch is appended, read and waited for without a server.
 ---
 
-How devices keep a stream in an S3 bucket with no relay in between. The Rust
-implementation is `efema::Bucket`; this page is the same contract for anyone
-writing a client in another language. Every device that syncs a stream reads
+How devices keep a stream in an S3 bucket, or on a WebDAV share, with no
+relay in between. The Rust implementations are `efema::Bucket` and
+`efema::WebDav`; this page is the same contract for anyone writing a client
+in another language. Everything below is the bucket's;
+[On a WebDAV share](#on-a-webdav-share) has what is different there. Every device that syncs a stream reads
 what every other one wrote, so the layout is a format like the
 [protocol](/efema/reference/protocol/): it has a number, and a stream laid out
 in another is not read as this one.
@@ -173,10 +175,73 @@ of a relay with its operator's defaults, except that its space has no quota
 (`quota` is the largest `uint`, 2⁶⁴ - 1) and nothing is counted (`used` is 0),
 and no rate is held (`rate` is 2⁶⁴ - 1). `write` is what the probe found.
 
+## On a WebDAV share
+
+A share keeps the same objects under the same keys, below the folder a client
+is pointed at: the folder is the prefix. WebDAV has no write that creates a
+file only if none is there and that two writers can never both win - Apache's
+`mod_dav` takes `If-None-Match: *` and lets two uploads that start together
+both succeed. What a share does in one step is move a collection onto a name
+nobody holds, so there every object that is created once is a **collection**
+under its key, holding the object as the file `body`:
+
+| Object | On a share |
+| --- | --- |
+| `.efema-probe` | the collection `.efema-probe/`, holding the probe's line as `body` |
+| `<stream>/stream` | the collection `<stream>/stream/`, holding the record as `body` |
+| `<stream>/<id>/b/<first, from nines>` | a collection, holding the stored batch as `body` |
+| `<stream>/<id>/o/<batch key>/<first>` | an empty file, as in a bucket |
+
+To create an object under a key, a client:
+
+1. makes the collection `.efema-temp/<name>/` (`MKCOL`), `<name>` 32 random
+   lowercase hexadecimal digits - and `.efema-temp/` first, and the share's
+   folder itself, if they are missing;
+2. writes the object into it as `body` (`PUT`);
+3. moves the collection to the key (`MOVE`, with `Destination` the key's
+   collection and `Overwrite: F`). `201`: created. `412`: the key is taken.
+   Any other answer, it makes the collections the key goes in that are
+   missing and moves once more; answered with neither again, the key is
+   taken if a `GET` of its `body` finds it, and the creation failed if not;
+4. deletes `.efema-temp/<name>/` if it was not moved.
+
+A collection is made if the one it goes in is there; one that cannot be made
+(`409`) has the one above it made first, up to the share's folder. The folder
+the share's folder goes in is not made: it is `not_found`.
+
+Nothing reads under `.efema-temp/`. A client that stopped halfway leaves a
+collection there and nothing else.
+
+### Requests
+
+Every request carries the login in HTTP Basic authentication. A request
+answered `423 Locked` is sent again after a pause that grows from 20 ms to
+half a second, ten times at most: some servers hold a name for as long as a
+request on it lasts, and refuse a second one with it before doing anything.
+
+### What changes
+
+- **A share keeps no metadata.** A batch's last position, epoch, link and key
+  are read from its body: the stored batch has them all.
+- **A listing is a `PROPFIND`** of the key's collection with `Depth: 1`,
+  asking for `resourcetype`. A share lists a collection whole and in no order:
+  the client sorts the names and takes from them what a bucket's listing
+  would return. A collection that is not there (`404`) lists nothing.
+- **Waiting** asks for the next place with a `GET` of its `body`.
+- **The probe** is created twice by moving, as above. Moved twice: the share
+  does not honour `Overwrite: F`, and nothing is written to it.
+- **A login that only reads** is refused a write with `401`, `403` or `405` -
+  Apache answers it with `401`, as it answers a wrong password. A `PROPFIND`
+  of the share's folder with `Depth: 0` tells the two apart: answered `207`,
+  the login reads and does not write (`forbidden`); else the refusal is what
+  the folder's answer says.
+
 ## Related
 
 - [Without a server](/efema/guides/without-a-server/) - syncing through a
   bucket, and what it costs.
+- [Through a WebDAV share](/efema/guides/through-a-webdav-share/) - syncing
+  through a share, and what it needs of its server.
 - [Moving a stream](/efema/guides/moving-a-stream/) - from a relay into a
   bucket, or back.
 - [Protocol](/efema/reference/protocol/) - the batches, pages and cursors
