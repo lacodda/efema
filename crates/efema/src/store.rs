@@ -222,11 +222,20 @@ impl<S: Store> Streams<S> {
 
     /// Whether the credentials write, checked by creating the probe object
     /// - twice, if it was not there: the second creation must be refused.
+    ///
+    /// A creation refused as not allowed is credentials that only read, if
+    /// they read: a service may refuse everything as not allowed, and so
+    /// answer credentials it does not take (Garage, for a wrong secret) or a
+    /// bucket that is not there (SeaweedFS, to credentials that may not
+    /// make one). The refusal of the read is the answer then.
     async fn probe(&self) -> Result<bool, TransportError> {
         let create = || self.store.create(layout::PROBE, layout::PROBE_TEXT.as_bytes().to_vec(), None);
         let first = match create().await {
             Ok(created) => created,
-            Err(TransportError::Refused { problem, .. }) if problem.code == ProblemCode::Forbidden => return Ok(false),
+            Err(TransportError::Refused { problem, .. }) if problem.code == ProblemCode::Forbidden => {
+                self.store.get(layout::PROBE).await?;
+                return Ok(false);
+            }
             Err(e) => return Err(e),
         };
         if matches!(first, Created::Made) && matches!(create().await?, Created::Made) {
