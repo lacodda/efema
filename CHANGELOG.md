@@ -23,6 +23,25 @@ A release is added with:
 $ git cliff --unreleased --tag vX.Y.Z --prepend CHANGELOG.md
 ```
 
+## [0.13.0] - 2026-12-02
+
+### Bug Fixes
+
+- Move off the yanked pin-project-lite 0.2.18
+- Read before taking a refused probe for read-only credentials
+- Take a token refused as an invalid request for a refused one
+- Read a listing again when it catches an object half made
+
+### Documentation
+
+- Show the relay's start and the server upgrade to 0.12.0 as they printed
+- List the S3 services checked and how they differ
+
+### CI
+
+- Find the release run by its commit without the API's filter
+- Run the bucket tests against five S3 services
+
 ## [0.12.0] - 2026-12-02
 
 ### Features

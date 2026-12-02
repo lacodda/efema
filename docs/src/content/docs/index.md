@@ -75,9 +75,10 @@ stand there as well: [Through a WebDAV share](/efema/guides/through-a-webdav-sha
 
 ## Status
 
-0.12.0 is the relay and the Rust client library,
+0.13.0 is the relay and the Rust client library,
 [`efema`](https://docs.rs/efema), which syncs through a relay, through an S3
-bucket with nothing to run ([Without a server](/efema/guides/without-a-server/)) -
+bucket with nothing to run - checked against five S3 services
+([Without a server](/efema/guides/without-a-server/#services-checked)) -
 with credentials held for good, or handed out for an hour and replaced before
 they run out ([Temporary credentials](/efema/guides/temporary-credentials/)) -
 or through a folder on a WebDAV share ([Through a WebDAV share](/efema/guides/through-a-webdav-share/)),
