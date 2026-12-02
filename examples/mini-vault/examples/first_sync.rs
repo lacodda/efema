@@ -14,12 +14,13 @@
 //! 5080 files sized the way the notes and attachments of a real vault are -
 //! half under 4 KB, one in a hundred over 240 KB, the largest a few MB - notes
 //! as text, the largest files as bytes that do not compress. Without
-//! `--relay` or `--bucket`, it starts a relay of its own in a temporary
-//! folder. With `--relay`, the access key comes from `FIRST_SYNC_KEY`; with
-//! `--bucket`, the bucket's credentials from `AWS_ACCESS_KEY_ID` and
-//! `AWS_SECRET_ACCESS_KEY` - and `AWS_SESSION_TOKEN`, for temporary ones -
-//! its region from `AWS_REGION`. Each run writes a
-//! new stream with a name of its own.
+//! `--relay`, `--bucket` or `--dav`, it starts a relay of its own in a
+//! temporary folder. With `--relay`, the access key comes from
+//! `FIRST_SYNC_KEY`; with `--bucket`, the bucket's credentials from
+//! `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` - and `AWS_SESSION_TOKEN`,
+//! for temporary ones - its region from `AWS_REGION`; with `--dav`, the
+//! share's login from `FIRST_SYNC_DAV_USER` and `FIRST_SYNC_DAV_PASSWORD`.
+//! Each run writes a new stream with a name of its own.
 //!
 //! Each run seals with a passphrase of its own, random and never shown: what
 //! it leaves on a relay can be opened by no one.
@@ -31,7 +32,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 use clap::Parser;
-use efema::{AccessKey, Bucket, Client, Epoch, Relay, Secret, State, StreamName, Transport};
+use efema::{AccessKey, Bucket, Client, Epoch, Relay, Secret, State, StreamName, Transport, WebDav};
 use mini_vault::Summary;
 use mini_vault::{Vault, scan};
 
@@ -50,17 +51,27 @@ struct Cli {
     #[arg(long, conflicts_with_all = ["files", "seed"])]
     folder: Option<PathBuf>,
     /// A relay to sync through, instead of one started for the run.
-    #[arg(long, conflicts_with = "bucket")]
+    #[arg(long, conflicts_with_all = ["bucket", "dav"])]
     relay: Option<String>,
     /// The access key to `--relay`.
     #[arg(long, env = "FIRST_SYNC_KEY", hide_env_values = true)]
     key: Option<AccessKey>,
     /// An S3 bucket to sync through, instead of a relay: its address.
-    #[arg(long)]
+    #[arg(long, conflicts_with = "dav")]
     bucket: Option<String>,
     /// The bucket's region.
     #[arg(long, env = "AWS_REGION")]
     region: Option<String>,
+    /// A WebDAV share to sync through, instead of a relay: its folder's
+    /// address.
+    #[arg(long)]
+    dav: Option<String>,
+    /// The user to log in to the share as.
+    #[arg(long, env = "FIRST_SYNC_DAV_USER")]
+    dav_user: Option<String>,
+    /// The password to log in to the share with.
+    #[arg(long, env = "FIRST_SYNC_DAV_PASSWORD", hide_env_values = true)]
+    dav_password: Option<String>,
     /// Fail when the way up - the whole vault to the empty relay - takes
     /// longer than this many seconds.
     #[arg(long)]
@@ -99,18 +110,25 @@ async fn run(cli: Cli) -> Result<bool> {
     let stream: StreamName = format!("first-sync-{}", hex(&random::<4>())).parse()?;
     let passphrase = hex(&random::<32>());
     let local;
-    let (up_took, summary, down_folder) = match (cli.relay, cli.bucket) {
-        (Some(url), None) => {
+    let (up_took, summary, down_folder) = match (cli.relay, cli.bucket, cli.dav) {
+        (Some(url), None, None) => {
             let key = cli.key.context("--relay needs an access key: FIRST_SYNC_KEY or --key")?;
             println!("relay  {url}, stream {stream}");
             both_ways(|| Ok(Relay::new(&url, key.clone())?), work.path(), &folder, &stream, &passphrase).await?
         }
-        (None, Some(url)) => {
+        (None, Some(url), None) => {
             let region = cli.region.context("--bucket needs its region: AWS_REGION or --region")?;
             let credentials = mini_vault::credentials_from_env()?;
             println!("bucket {url}, stream {stream}");
             let bucket = || Ok(Bucket::new(&url, &region, credentials.clone())?);
             both_ways(bucket, work.path(), &folder, &stream, &passphrase).await?
+        }
+        (None, None, Some(url)) => {
+            let user = cli.dav_user.context("--dav needs a user: FIRST_SYNC_DAV_USER or --dav-user")?;
+            let password = cli.dav_password.context("--dav needs a password: FIRST_SYNC_DAV_PASSWORD")?;
+            println!("share  {url}, stream {stream}");
+            let share = || Ok(WebDav::new(&url, &user, &password)?);
+            both_ways(share, work.path(), &folder, &stream, &passphrase).await?
         }
         _ => {
             local = LocalRelay::start(&work.path().join("relay")).await?;

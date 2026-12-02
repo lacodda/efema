@@ -1,5 +1,5 @@
 //! `mini-vault`: keep a folder in sync with other devices through an efema
-//! relay, or through an S3 bucket.
+//! relay, an S3 bucket or a WebDAV share.
 //!
 //! ```console
 //! $ export MINI_VAULT_KEY="$(efema-server keys add notes write)"
@@ -16,6 +16,14 @@
 //! $ mini-vault --bucket https://notes.s3.eu-central-1.amazonaws.com --region eu-central-1 --folder ./notes --state ./notes-state sync
 //! ```
 //!
+//! Through a WebDAV share, the folder's address with `--dav`, the user with
+//! `--dav-user` and the password from `MINI_VAULT_DAV_PASSWORD`:
+//!
+//! ```console
+//! $ export MINI_VAULT_DAV_PASSWORD='an app password'
+//! $ mini-vault --dav https://cloud.example.com/remote.php/dav/files/me/sync --dav-user me --folder ./notes --state ./notes-state sync
+//! ```
+//!
 //! Moving the folder's stream from a relay to a bucket - each device then
 //! syncs through the bucket with the state it has:
 //!
@@ -29,11 +37,11 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
-use efema::{AccessKey, Bucket, Client, Epoch, Relay, Secret, State, StreamName, Transport, copy};
+use efema::{AccessKey, Bucket, Client, Epoch, Relay, Secret, State, StreamName, Transport, WebDav, copy};
 use mini_vault::{Summary, Vault};
 
-/// Keep a folder in sync with other devices through an efema relay, or
-/// through an S3 bucket.
+/// Keep a folder in sync with other devices through an efema relay, an S3
+/// bucket or a WebDAV share.
 #[derive(Parser)]
 #[command(version)]
 struct Cli {
@@ -55,6 +63,17 @@ struct Cli {
     /// The prefix in the bucket the stream is under, if not at its root.
     #[arg(long, env = "MINI_VAULT_PREFIX")]
     prefix: Option<String>,
+    /// A WebDAV share to sync through instead of a relay: the address of
+    /// its folder.
+    #[arg(long, env = "MINI_VAULT_DAV")]
+    dav: Option<String>,
+    /// The user to log in to the share as.
+    #[arg(long, env = "MINI_VAULT_DAV_USER")]
+    dav_user: Option<String>,
+    /// The password - an app password, where the share hands those out - to
+    /// log in to the share with.
+    #[arg(long, env = "MINI_VAULT_DAV_PASSWORD", hide_env_values = true)]
+    dav_password: Option<String>,
     /// The stream the folder syncs through.
     #[arg(long, default_value = "vault")]
     stream: StreamName,
@@ -82,7 +101,7 @@ enum Command {
     },
     /// Report on this device's sync.
     Doctor,
-    /// Copy the stream to another relay or bucket, every batch at the
+    /// Copy the stream to another relay, bucket or share, every batch at the
     /// position it has: each device then syncs through the copy with the
     /// state it has. Run again, it brings over what was written since.
     Copy {
@@ -103,38 +122,61 @@ enum Command {
         /// The prefix in it.
         #[arg(long)]
         to_prefix: Option<String>,
+        /// The WebDAV share to copy to: the address of its folder.
+        #[arg(long, env = "MINI_VAULT_TO_DAV")]
+        to_dav: Option<String>,
+        /// The user to log in to it as, if not the one --dav-user gives.
+        #[arg(long, env = "MINI_VAULT_TO_DAV_USER")]
+        to_dav_user: Option<String>,
+        /// The password to log in to it with, if not the one
+        /// MINI_VAULT_DAV_PASSWORD gives.
+        #[arg(long, env = "MINI_VAULT_TO_DAV_PASSWORD", hide_env_values = true)]
+        to_dav_password: Option<String>,
     },
 }
 
-/// Where a stream is: a relay, or a bucket.
+/// Where a stream is: a relay, a bucket, or a share.
 enum Remote {
     Relay(Relay),
     Bucket(Bucket),
+    Dav(WebDav),
+}
+
+/// What the command line says of where a stream is.
+struct Where {
+    relay: Option<String>,
+    key: Option<AccessKey>,
+    bucket: Option<String>,
+    region: Option<String>,
+    prefix: Option<String>,
+    dav: Option<String>,
+    dav_user: Option<String>,
+    dav_password: Option<String>,
 }
 
 impl Remote {
-    fn new(
-        relay: Option<String>,
-        key: Option<AccessKey>,
-        bucket: Option<String>,
-        region: Option<String>,
-        prefix: Option<String>,
-    ) -> Result<Self> {
-        match (relay, bucket) {
-            (Some(url), None) => {
-                let key = key.context("a relay needs an access key: MINI_VAULT_KEY or --key")?;
+    fn new(at: Where) -> Result<Self> {
+        match (at.relay, at.bucket, at.dav) {
+            (Some(url), None, None) => {
+                let key = at.key.context("a relay needs an access key: MINI_VAULT_KEY or --key")?;
                 Ok(Self::Relay(Relay::new(&url, key)?))
             }
-            (None, Some(url)) => {
-                let region = region.context("a bucket needs its region: AWS_REGION or --region")?;
+            (None, Some(url), None) => {
+                let region = at.region.context("a bucket needs its region: AWS_REGION or --region")?;
                 let bucket = Bucket::new(&url, &region, mini_vault::credentials_from_env()?)?;
-                Ok(Self::Bucket(match prefix {
+                Ok(Self::Bucket(match at.prefix {
                     Some(prefix) => bucket.within(&prefix)?,
                     None => bucket,
                 }))
             }
-            (Some(_), Some(_)) => bail!("a relay or a bucket, not both"),
-            (None, None) => bail!("nowhere to reach the stream: a relay or a bucket"),
+            (None, None, Some(url)) => {
+                let user = at.dav_user.context("a share needs a user: MINI_VAULT_DAV_USER or --dav-user")?;
+                let password =
+                    at.dav_password.context("a share needs a password: MINI_VAULT_DAV_PASSWORD or --dav-password")?;
+                Ok(Self::Dav(WebDav::new(&url, &user, &password)?))
+            }
+            (None, None, None) => bail!("nowhere to reach the stream: a relay, a bucket or a share"),
+            _ => bail!("a relay, a bucket or a share - one of them"),
         }
     }
 }
@@ -154,26 +196,43 @@ async fn main() -> ExitCode {
 }
 
 async fn run(cli: Cli) -> Result<()> {
-    let from =
-        Remote::new(cli.relay.clone(), cli.key.clone(), cli.bucket.clone(), cli.region.clone(), cli.prefix.clone())
-            .context("--relay (MINI_VAULT_RELAY) or --bucket (MINI_VAULT_BUCKET)")?;
-    if let Command::Copy { to_relay, to_key, to_bucket, to_region, to_prefix } = &cli.command {
-        let to = Remote::new(
-            to_relay.clone(),
-            to_key.clone(),
-            to_bucket.clone(),
-            to_region.clone().or_else(|| cli.region.clone()),
-            to_prefix.clone(),
-        )
-        .context("--to-relay (MINI_VAULT_TO_RELAY) or --to-bucket (MINI_VAULT_TO_BUCKET)")?;
+    let from = Remote::new(Where {
+        relay: cli.relay.clone(),
+        key: cli.key.clone(),
+        bucket: cli.bucket.clone(),
+        region: cli.region.clone(),
+        prefix: cli.prefix.clone(),
+        dav: cli.dav.clone(),
+        dav_user: cli.dav_user.clone(),
+        dav_password: cli.dav_password.clone(),
+    })
+    .context("--relay (MINI_VAULT_RELAY), --bucket (MINI_VAULT_BUCKET) or --dav (MINI_VAULT_DAV)")?;
+    if let Command::Copy { to_relay, to_key, to_bucket, to_region, to_prefix, to_dav, to_dav_user, to_dav_password } =
+        &cli.command
+    {
+        let to = Remote::new(Where {
+            relay: to_relay.clone(),
+            key: to_key.clone(),
+            bucket: to_bucket.clone(),
+            region: to_region.clone().or_else(|| cli.region.clone()),
+            prefix: to_prefix.clone(),
+            dav: to_dav.clone(),
+            dav_user: to_dav_user.clone().or_else(|| cli.dav_user.clone()),
+            dav_password: to_dav_password.clone().or_else(|| cli.dav_password.clone()),
+        })
+        .context(
+            "--to-relay (MINI_VAULT_TO_RELAY), --to-bucket (MINI_VAULT_TO_BUCKET) or --to-dav (MINI_VAULT_TO_DAV)",
+        )?;
         return match from {
             Remote::Relay(from) => copy_to(&from, to, &cli.stream).await,
             Remote::Bucket(from) => copy_to(&from, to, &cli.stream).await,
+            Remote::Dav(from) => copy_to(&from, to, &cli.stream).await,
         };
     }
     match from {
         Remote::Relay(relay) => through(relay, cli).await,
         Remote::Bucket(bucket) => through(bucket, cli).await,
+        Remote::Dav(share) => through(share, cli).await,
     }
 }
 
@@ -181,10 +240,12 @@ async fn copy_to<F: Transport>(from: &F, to: Remote, stream: &StreamName) -> Res
     let copied = match &to {
         Remote::Relay(to) => copy(from, to, stream).await?,
         Remote::Bucket(to) => copy(from, to, stream).await?,
+        Remote::Dav(to) => copy(from, to, stream).await?,
     };
     let at = match to {
         Remote::Relay(to) => to.to_string(),
         Remote::Bucket(to) => to.to_string(),
+        Remote::Dav(to) => to.to_string(),
     };
     println!(
         "copied {} batch(es), {} entries: {stream} is the same at {at} up to position {}",
@@ -232,8 +293,8 @@ async fn through<T: Transport>(transport: T, cli: Cli) -> Result<()> {
                     return Ok(());
                 }
                 // Woken at once by a relay when another device writes - by a
-                // bucket within a few seconds; the timeout is how often local
-                // changes are looked for. A relay or a bucket that cannot be
+                // bucket or a share within a few seconds; the timeout is how
+                // often local changes are looked for. One that cannot be
                 // reached is tried again after a pause.
                 let pause = async {
                     if vault.client().wait(Duration::from_secs(5)).await.is_err() {
