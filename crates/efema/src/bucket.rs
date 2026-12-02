@@ -30,6 +30,10 @@ use credentials::{Held, Keeper, ProviderError};
 /// same object is under way (`409 ConditionalRequestConflict`).
 const CONFLICTS: u32 = 8;
 
+/// How many times a listing is read when it shows an object half made:
+/// pauses of 20 ms more each time, some 0.6 s in all.
+const HALF_MADE: u32 = 8;
+
 /// A bucket of S3 - Amazon's, or any service that speaks its protocol
 /// (Cloudflare R2, MinIO, and others) - with the credentials its owner
 /// handed out: [`Credentials`] held for good, or a [`CredentialsProvider`]
@@ -365,6 +369,49 @@ impl S3 {
         let missing = answer.status == StatusCode::NOT_FOUND && (head || code(&answer).as_deref() == Some("NoSuchKey"));
         if missing { Ok(None) } else { Err(self.refused(&answer)) }
     }
+
+    /// One `ListObjectsV2`, page by page, as the bucket answers it.
+    async fn listing(
+        &self,
+        prefix: &str,
+        after: Option<&str>,
+        max: Option<usize>,
+    ) -> Result<Vec<String>, TransportError> {
+        let mut keys = Vec::new();
+        let mut token: Option<String> = None;
+        let full = format!("{}{prefix}", self.prefix);
+        let after = after.map(|after| format!("{}{after}", self.prefix));
+        loop {
+            let want = max.map_or(1000, |max| (max - keys.len()).min(1000)).to_string();
+            let mut query = vec![("list-type", "2"), ("prefix", full.as_str()), ("max-keys", want.as_str())];
+            if let Some(after) = &after {
+                query.push(("start-after", after.as_str()));
+            }
+            if let Some(token) = &token {
+                query.push(("continuation-token", token.as_str()));
+            }
+            let answer = self.call(Method::GET, None, &query, Vec::new(), None).await?;
+            if !answer.status.is_success() {
+                return Err(self.refused(&answer));
+            }
+            let text = std::str::from_utf8(&answer.body)
+                .map_err(|_| self.not_protocol("a listing that is not text".to_string()))?;
+            let found =
+                xml::all(text, "Key").ok_or_else(|| self.not_protocol("a listing that does not read".into()))?;
+            if let Some(stray) = found.iter().find(|key| !key.starts_with(&full)) {
+                return Err(self.not_protocol(format!("a listing of {full} with {stray} in it")));
+            }
+            keys.extend(found.into_iter().map(|key| key[self.prefix.len()..].to_string()));
+            let more = xml::first(text, "IsTruncated").as_deref() == Some("true");
+            if !more || max.is_some_and(|max| keys.len() >= max) {
+                return Ok(keys);
+            }
+            token = Some(
+                xml::first(text, "NextContinuationToken")
+                    .ok_or_else(|| self.not_protocol("a listing that goes on and says not where".into()))?,
+            );
+        }
+    }
 }
 
 impl Store for S3 {
@@ -422,41 +469,27 @@ impl Store for S3 {
 
     /// `ListObjectsV2`. Keys here are below the bucket's own prefix, which
     /// the listing adds and takes away.
+    ///
+    /// A listing that shows a key ending with `/` - no object efema writes -
+    /// caught an object half made: RustFS lists one so while it is being
+    /// written. It is read again after a pause, and again, until the object
+    /// is whole; skipping the key instead could miss a batch's offer, and so
+    /// write the batch twice. One that stays is no layout of efema's.
     async fn list(&self, prefix: &str, after: Option<&str>, max: Option<usize>) -> Result<Vec<String>, TransportError> {
-        let mut keys = Vec::new();
-        let mut token: Option<String> = None;
-        let full = format!("{}{prefix}", self.prefix);
-        let after = after.map(|after| format!("{}{after}", self.prefix));
-        loop {
-            let want = max.map_or(1000, |max| (max - keys.len()).min(1000)).to_string();
-            let mut query = vec![("list-type", "2"), ("prefix", full.as_str()), ("max-keys", want.as_str())];
-            if let Some(after) = &after {
-                query.push(("start-after", after.as_str()));
-            }
-            if let Some(token) = &token {
-                query.push(("continuation-token", token.as_str()));
-            }
-            let answer = self.call(Method::GET, None, &query, Vec::new(), None).await?;
-            if !answer.status.is_success() {
-                return Err(self.refused(&answer));
-            }
-            let text = std::str::from_utf8(&answer.body)
-                .map_err(|_| self.not_protocol("a listing that is not text".to_string()))?;
-            let found =
-                xml::all(text, "Key").ok_or_else(|| self.not_protocol("a listing that does not read".into()))?;
-            if let Some(stray) = found.iter().find(|key| !key.starts_with(&full)) {
-                return Err(self.not_protocol(format!("a listing of {full} with {stray} in it")));
-            }
-            keys.extend(found.into_iter().map(|key| key[self.prefix.len()..].to_string()));
-            let more = xml::first(text, "IsTruncated").as_deref() == Some("true");
-            if !more || max.is_some_and(|max| keys.len() >= max) {
+        for attempt in 1..=HALF_MADE {
+            let keys = self.listing(prefix, after, max).await?;
+            let Some(half) = keys.iter().find(|key| key.ends_with('/')) else {
                 return Ok(keys);
+            };
+            if attempt == HALF_MADE {
+                return Err(self.not_protocol(format!(
+                    "a listing of {}{prefix} with {}{half} in it, which is no object efema writes",
+                    self.prefix, self.prefix
+                )));
             }
-            token = Some(
-                xml::first(text, "NextContinuationToken")
-                    .ok_or_else(|| self.not_protocol("a listing that goes on and says not where".into()))?,
-            );
+            tokio::time::sleep(Duration::from_millis(20 * u64::from(attempt))).await;
         }
+        unreachable!("the last attempt returns")
     }
 }
 
@@ -502,6 +535,42 @@ mod tests {
 
     fn credentials() -> Credentials {
         Credentials::new("AKIDEXAMPLE", "wJalrXUtnFEMI/K7MDENG+bPxRfiCYEXAMPLEKEY")
+    }
+
+    /// A bucket on this machine whose every listing is the next of `keys` -
+    /// the last of them once they are all given - and the count of them.
+    async fn listing(keys: &'static [&'static str]) -> (Bucket, Arc<std::sync::atomic::AtomicUsize>) {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let asked = Arc::new(AtomicUsize::new(0));
+        let counted = asked.clone();
+        let app = axum::Router::new().fallback(move || {
+            let turn = counted.fetch_add(1, Ordering::SeqCst);
+            let key = keys[turn.min(keys.len() - 1)];
+            async move {
+                format!("<ListBucketResult><Contents><Key>{key}</Key></Contents><IsTruncated>false</IsTruncated></ListBucketResult>")
+            }
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, app).await });
+        (Bucket::new(&format!("http://{addr}/notes"), "us-east-1", credentials()).unwrap(), asked)
+    }
+
+    #[tokio::test]
+    async fn a_listing_that_caught_an_object_half_made_is_read_again() {
+        use std::sync::atomic::Ordering;
+        let (bucket, asked) = listing(&["s/1/o/k/7/", "s/1/o/k/7/", "s/1/o/k/7"]).await;
+        assert_eq!(bucket.0.store.list("s/1/o/k/", None, None).await.unwrap(), ["s/1/o/k/7"]);
+        assert_eq!(asked.load(Ordering::SeqCst), 3);
+
+        // One that stays is not taken for an object, nor left out.
+        let (bucket, asked) = listing(&["s/1/o/k/7/"]).await;
+        let refused = bucket.0.store.list("s/1/o/k/", None, Some(1)).await.unwrap_err();
+        assert!(
+            matches!(&refused, TransportError::NotProtocol { reason, .. } if reason.contains("s/1/o/k/7/")),
+            "{refused}"
+        );
+        assert_eq!(asked.load(Ordering::SeqCst), HALF_MADE as usize);
     }
 
     #[test]

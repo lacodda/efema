@@ -30,8 +30,9 @@ tokio = { workspace = true, features = ["rt"] }
 zstd.workspace = true
 
 [dev-dependencies]
-# A service that answers like S3 and does not honour a condition - the one
-# bucket that cannot be had for real.
+# Stands that answer like S3 where no real service shows it on demand: one
+# that lets every write through without a bucket to test against, a listing
+# that caught an object half made.
 axum.workspace = true
 # Tests talk to a real relay. Published before this crate (publish.yml), so
 # the version this names is on crates.io when the client goes up.
