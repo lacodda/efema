@@ -68,14 +68,15 @@ runs:
           -v "$RUNNER_TEMP/webdav/start.sh:/start.sh:ro" \
           httpd:2.4 sh /start.sh
         for _ in $(seq 60); do
-          code="$(curl -s -o /dev/null -w '%{http_code}' -u "$EFEMA_TEST_DAV_USER:$EFEMA_TEST_DAV_PASSWORD" -X PROPFIND -H 'Depth: 0' "$EFEMA_TEST_DAV/")"
+          code="$(curl -s -o /dev/null -w '%{http_code}' -u "$EFEMA_TEST_DAV_USER:$EFEMA_TEST_DAV_PASSWORD" -X PROPFIND -H 'Depth: 0' "$EFEMA_TEST_DAV/" || true)"
           [ "$code" = 207 ] && exit 0
           sleep 1
         done
         docker logs webdav
         exit 1
     # A second server, written apart from Apache: Go's x/net/webdav, under
-    # rclone. It holds a name while a request on it lasts and refuses a
+    # rclone. The steps run under `bash -e`, so a curl to a server not up yet
+    # - refused or reset - is let through to the loop. It holds a name while a request on it lasts and refuses a
     # second one with `423` - what the client sends again. One login only.
     - name: Start rclone's WebDAV server
       shell: bash
@@ -86,7 +87,7 @@ runs:
           --entrypoint sh rclone/rclone:1.76 \
           -c 'mkdir -p "/data/$FOLDER" && exec rclone serve webdav /data --addr :8080 --user "$WRITER" --pass "$WRITER_PASSWORD"'
         for _ in $(seq 60); do
-          code="$(curl -s -o /dev/null -w '%{http_code}' -u "$EFEMA_TEST_DAV_USER:$EFEMA_TEST_DAV_PASSWORD" -X PROPFIND -H 'Depth: 0' "http://127.0.0.1:8081/${EFEMA_TEST_DAV##*/}/")"
+          code="$(curl -s -o /dev/null -w '%{http_code}' -u "$EFEMA_TEST_DAV_USER:$EFEMA_TEST_DAV_PASSWORD" -X PROPFIND -H 'Depth: 0' "http://127.0.0.1:8081/${EFEMA_TEST_DAV##*/}/" || true)"
           [ "$code" = 207 ] && exit 0
           sleep 1
         done
