@@ -23,6 +23,26 @@ A release is added with:
 $ git cliff --unreleased --tag vX.Y.Z --prepend CHANGELOG.md
 ```
 
+## [0.14.0] - 2026-12-10
+
+### Features
+
+- Ask Android whether to trust a relay over HTTPS
+
+### Bug Fixes
+
+- Read a listing again when it shows a temporary name
+- Open the state on Android when built with an older Rust
+
+### Documentation
+
+- Show the relay's start and the server upgrade to 0.13.0 as they printed
+- Add the phone guide and ADR 0026
+
+### CI
+
+- Run the client on Android and iOS
+
 ## [0.13.0] - 2026-12-02
 
 ### Bug Fixes

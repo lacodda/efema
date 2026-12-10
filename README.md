@@ -144,11 +144,14 @@ The model, sealing, the threat model, every command and the protocol:
 
 ## Status
 
-0.13.0 is the relay and the Rust client, which syncs through a relay, an S3
-bucket - checked against five S3 services, with credentials held for good or
-handed out for an hour - or a WebDAV share, and moves a stream between them. The format is a contract checked
-against [vectors](https://lacodda.github.io/efema/reference/format/); 1.0
-freezes it once two apps live on it. [CHANGELOG](https://github.com/lacodda/efema/blob/main/CHANGELOG.md).
+0.14.0 is the relay and the Rust client, for desktops, Android and iOS
+([On a phone](https://lacodda.github.io/efema/guides/on-a-phone/)). It syncs
+through a relay, an S3 bucket - checked against five S3 services, with
+credentials held for good or handed out for an hour - or a WebDAV share, and
+moves a stream between them. The format is a contract checked against
+[vectors](https://lacodda.github.io/efema/reference/format/); 1.0 freezes it
+once two apps live on it.
+[CHANGELOG](https://github.com/lacodda/efema/blob/main/CHANGELOG.md).
 
 ## Contributing
 
