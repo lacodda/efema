@@ -472,6 +472,47 @@ fn the_service_page_shows_the_unit_the_script_writes() {
     assert_eq!(shown, unit, "the unit on guides/on-a-server.md is not the one tools/service.sh writes");
 }
 
+/// What an Android app has to carry is given on a page, and an app built with
+/// it is checked on an emulator: what is on the page is what was checked.
+#[test]
+fn the_phone_guide_gives_what_the_checked_app_is_built_with() {
+    let page = read("docs/src/content/docs/guides/on-a-phone.md");
+    let app = |file: &str| read(format!("examples/phone-check/android/{file}"));
+
+    // The component's version is the one the Rust side was locked with.
+    let lock = read("Cargo.lock");
+    let version = lock
+        .split("name = \"rustls-platform-verifier-android\"\nversion = \"")
+        .nth(1)
+        .and_then(|rest| rest.split('"').next())
+        .expect("Cargo.lock has rustls-platform-verifier-android");
+    let component = format!("implementation(\"org.rustls:rustls-platform-verifier:{version}\")");
+    assert!(page.contains(&component), "guides/on-a-phone.md does not give {component}");
+
+    let build = app("build.gradle.kts");
+    let given = |text: &str, what: &str| {
+        let line = text.lines().map(str::trim).find(|line| line.contains(what));
+        line.unwrap_or_else(|| panic!("no line with {what:?}")).to_string()
+    };
+    let kotlin = "org.jetbrains.kotlin:kotlin-stdlib:";
+    assert_eq!(given(&page, kotlin), given(&build, kotlin));
+    let repository = "maven-archive/android-release-support/maven";
+    assert_eq!(given(&page, repository), given(&app("settings.gradle.kts"), repository));
+    let keep = "-keep, includedescriptorclasses class org.rustls";
+    assert_eq!(given(&page, keep), given(&app("keep.pro"), keep));
+
+    // The Android releases the page says are tested are the ones CI starts.
+    let ci = read(".github/workflows/ci.yml");
+    let levels = given(&ci, "api: [");
+    let levels: Vec<&str> = levels.trim_start_matches("api: [").trim_end_matches(']').split(", ").collect();
+    assert_eq!(levels.len(), 2, "could not read the API levels: {levels:?}");
+    assert!(
+        page.contains(&format!("(API {} and {})", levels[0], levels[1])),
+        "the page tests other levels: {levels:?}"
+    );
+    assert!(build.contains(&format!("minSdk = {}", levels[0])), "the checked app is not built for the oldest level");
+}
+
 #[test]
 fn every_installer_asks_for_an_archive_the_release_makes() {
     let release = read(".github/workflows/release.yml");

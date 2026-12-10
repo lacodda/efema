@@ -78,8 +78,8 @@ fn hash(text: &str) -> Hash {
 
 /// The file's sections, each a list of cases.
 fn sections() -> BTreeMap<String, Vec<Case>> {
-    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../docs/public/format-vectors.txt");
-    let text = std::fs::read_to_string(path).expect("the format vectors");
+    // Carried in the test itself, so it reads them on a phone as well.
+    let text = include_str!("../../../docs/public/format-vectors.txt");
     let mut sections: BTreeMap<String, Vec<Case>> = BTreeMap::new();
     let mut section = None;
     let mut case = Vec::new();

@@ -1,0 +1,34 @@
+name: Android toolchain
+description: Rust for an Android target, linked and run through the runner's own SDK and NDK
+
+inputs:
+  target:
+    description: The Rust target, such as aarch64-linux-android
+    required: true
+  api:
+    description: The oldest Android it is built for
+    default: "24"
+
+runs:
+  using: composite
+  steps:
+    - name: Point cargo at the NDK
+      shell: bash
+      env:
+        TARGET: ${{ inputs.target }}
+        API: ${{ inputs.api }}
+      run: |
+        rustup target add "$TARGET"
+        bin="$ANDROID_NDK_LATEST_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
+        test -x "$bin/$TARGET$API-clang"
+        under="${TARGET//-/_}"
+        upper="$(tr a-z A-Z <<< "$under")"
+        {
+          echo "CARGO_TARGET_${upper}_LINKER=$bin/$TARGET$API-clang"
+          echo "CARGO_TARGET_${upper}_RUNNER=bash $GITHUB_ACTION_PATH/on-device.sh"
+          echo "CC_$under=$bin/$TARGET$API-clang"
+          echo "CXX_$under=$bin/$TARGET$API-clang++"
+          echo "AR_$under=$bin/llvm-ar"
+          echo "ANDROID_NDK_HOME=$ANDROID_NDK_LATEST_HOME"
+          echo "ANDROID_NDK_ROOT=$ANDROID_NDK_LATEST_HOME"
+        } >> "$GITHUB_ENV"

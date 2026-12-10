@@ -36,6 +36,17 @@ jobs:
         run: cargo clippy --workspace --all-targets -- -D warnings
       - name: Test
         run: cargo test --workspace
+      # A relay behind HTTPS, with an authority this machine is told to trust,
+      # one it is not, and a certificate for another name: the check the
+      # phones below run, where no phone is needed to see it fail.
+      - name: Trust over HTTPS
+        if: runner.os == 'Linux'
+        env:
+          PHONE_CHECK_REQUIRED: "1"
+        run: |
+          sh examples/phone-check/certs.sh "$RUNNER_TEMP/certificates"
+          SSL_CERT_FILE="$RUNNER_TEMP/certificates/authority.pem" PHONE_CHECK_CERTIFICATES="$RUNNER_TEMP/certificates" \
+            cargo test -p phone-check
       # The crates' reference lives on docs.rs; a broken link in it is
       # documentation that lies, so it fails here rather than there.
       - name: API docs
@@ -189,6 +200,131 @@ jobs:
           cargo test -p efema --test bucket -- --ignored --exact credentials_that_ran_out_do_not_write_and_the_next_ones_do 2>&1 | tee "$RUNNER_TEMP/ran-out.log"
           grep -q '^test result: ok. 1 passed' "$RUNNER_TEMP/ran-out.log"
 
+  # The client on the phones apps ship to: built and linked for the hardware,
+  # with nothing switched off. No runner has one to run it on; the two jobs
+  # after this one run it on what stands in for them.
+  mobile:
+    name: mobile (${{ matrix.target }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: aarch64-linux-android
+            os: ubuntu-latest
+          - target: aarch64-apple-ios
+            os: macos-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+      - uses: ./.github/actions/android
+        if: runner.os == 'Linux'
+        with:
+          target: ${{ matrix.target }}
+      - name: Lint
+        run: cargo clippy -p efema-proto -p lacodda-seal -p efema -p phone-check --target ${{ matrix.target }} -- -D warnings
+      # A library an app loads: what a missing symbol would fail.
+      - name: Link
+        run: cargo build -p phone-check --lib --target ${{ matrix.target }}
+      # `efema::android` is in the documentation of this target alone.
+      - name: API docs
+        run: cargo doc -p efema --no-deps --target ${{ matrix.target }}
+        env:
+          RUSTDOCFLAGS: -D warnings
+
+  # The client on Android, the oldest release it is held to and a new one:
+  # its tests as programs on an emulator, then an app that syncs over HTTPS
+  # through Android's own judgement of certificates - and the same app built
+  # with a step of the guide left out, which has to say which. The library's
+  # own tests run as the oldest Rust builds them too: what its standard
+  # library cannot do on Android shows on a device alone. The emulator is
+  # x86_64: runners have the hardware to run that one fast.
+  android:
+    name: android (API ${{ matrix.api }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        api: [26, 35]
+    env:
+      TARGET: x86_64-linux-android
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Take the oldest Rust as well
+        run: |
+          msrv="$(cargo metadata --no-deps --format-version 1 | jq -r '[.packages[].rust_version] | max')"
+          rustup toolchain install "$msrv" --profile minimal --target "$TARGET"
+          echo "MSRV=$msrv" >> "$GITHUB_ENV"
+      - uses: Swatinem/rust-cache@v2
+      - uses: ./.github/actions/android
+        with:
+          target: ${{ env.TARGET }}
+      - uses: actions/cache@v6
+        with:
+          path: ~/.gradle/caches/modules-2
+          key: gradle-${{ hashFiles('examples/phone-check/android/*.kts') }}
+      - name: Build the tests and the app
+        run: |
+          bash .github/actions/phone/tests.sh "$TARGET" --no-run
+          cargo "+$MSRV" test --target "$TARGET" -p efema --lib --no-run
+          bash examples/phone-check/android/build.sh "$TARGET"
+      - name: Let the emulator use KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Test on the device
+        uses: ReactiveCircus/android-emulator-runner@v2
+        with:
+          api-level: ${{ matrix.api }}
+          arch: x86_64
+          target: default
+          script: |
+            bash .github/actions/phone/tests.sh "$TARGET" -- --skip the_reference_page
+            cargo "+$MSRV" test --target "$TARGET" -p efema --lib -- --skip the_reference_page
+            bash examples/phone-check/android/check.sh
+
+  # The client on iOS, in a simulator: the same tests and the same check,
+  # with the authority put into the simulator's keychain. iOS is asked about
+  # a certificate without the app's help, so there is no app to build.
+  ios:
+    name: ios (simulator)
+    runs-on: macos-latest
+    timeout-minutes: 45
+    env:
+      TARGET: aarch64-apple-ios-sim
+      CARGO_TARGET_AARCH64_APPLE_IOS_SIM_RUNNER: xcrun simctl spawn booted
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ env.TARGET }}
+      - uses: Swatinem/rust-cache@v2
+      - name: Build the tests
+        run: |
+          bash .github/actions/phone/tests.sh "$TARGET" --no-run
+          cargo test --target "$TARGET" -p phone-check --no-run
+      - name: Start an iPhone
+        run: |
+          phone="$(xcrun simctl list devices available --json \
+            | jq -r '[.devices | to_entries[] | select(.key | contains("iOS")) | .value[] | select(.name | startswith("iPhone"))] | last | .udid')"
+          xcrun simctl boot "$phone"
+          xcrun simctl bootstatus "$phone"
+      - name: Test on the device
+        run: bash .github/actions/phone/tests.sh "$TARGET"
+      - name: Trust over HTTPS
+        run: |
+          sh examples/phone-check/certs.sh "$RUNNER_TEMP/certificates"
+          xcrun simctl keychain booted add-root-cert "$RUNNER_TEMP/certificates/authority.pem"
+          SIMCTL_CHILD_PHONE_CHECK_REQUIRED=1 SIMCTL_CHILD_PHONE_CHECK_CERTIFICATES="$RUNNER_TEMP/certificates" \
+            cargo test --target "$TARGET" -p phone-check
+
   # rust-version is a promise to anyone running `cargo install`. Without a job
   # that actually builds on it, the number silently rots the first time a new
   # API is used - so read it from the manifest and hold it to it.
@@ -210,6 +346,12 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Build on the declared MSRV
         run: cargo check --workspace --all-targets
+      # Android pulls in crates no other target does.
+      - uses: ./.github/actions/android
+        with:
+          target: aarch64-linux-android
+      - name: Build the client for Android on it
+        run: cargo check -p efema --target aarch64-linux-android
 
   # The format vectors come from a second implementation of the format, in
   # Python (ADR 0021): it writes them again here, and the file has to be what
@@ -241,6 +383,9 @@ jobs:
       - bucket
       - bucket-credentials
       - webdav
+      - mobile
+      - android
+      - ios
       - msrv
       - vectors
     runs-on: ubuntu-latest
