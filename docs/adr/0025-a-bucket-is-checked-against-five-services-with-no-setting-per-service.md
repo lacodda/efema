@@ -51,7 +51,8 @@ Versity's gateway and Garage, besides MinIO - the same tests found:
      one is its token.
    - A listing that shows a key ending with `/` - no key efema writes - is
      read again after a pause, eight times at most, then refused as not the
-     protocol.
+     protocol. (Since 0.14.0 so is one whose last part starts with a dot:
+     Versity's gateway lists such a name while it replaces an offer.)
 
 ## Alternatives
 

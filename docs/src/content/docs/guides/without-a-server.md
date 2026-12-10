@@ -76,10 +76,11 @@ them, with nothing to set - why, in
   credentials the bucket stopped taking.
 - **An object half made, in a listing.** RustFS lists an object that is
   being written - by several devices at once, as an offer can be - as its
-  key with a `/` at the end. No key efema writes ends with one, so such a
-  listing is read again after a pause until the object is whole, rather
-  than read with the key left out: an offer left out could let a batch be
-  written twice.
+  key with a `/` at the end; Versity's gateway lists a temporary
+  name beside it that starts with a dot. No key efema writes looks like
+  either, so such a listing is read again after a pause until the object is
+  whole, rather than read with the key left out: an offer left out could let
+  a batch be written twice.
 - **What an admin's credentials may do.** SeaweedFS makes a bucket that is
   not there on the first write of an admin's credentials: give an app
   credentials that are not an admin's, or a mistyped bucket becomes a new,

@@ -473,15 +473,14 @@ impl Store for S3 {
     /// `ListObjectsV2`. Keys here are below the bucket's own prefix, which
     /// the listing adds and takes away.
     ///
-    /// A listing that shows a key ending with `/` - no object efema writes -
-    /// caught an object half made: RustFS lists one so while it is being
-    /// written. It is read again after a pause, and again, until the object
-    /// is whole; skipping the key instead could miss a batch's offer, and so
-    /// write the batch twice. One that stays is no layout of efema's.
+    /// A listing that shows a key as [`half_made`] knows it is read again
+    /// after a pause, and again, until the object is whole; skipping the key
+    /// instead could miss a batch's offer, and so write the batch twice. One
+    /// that stays is no layout of efema's.
     async fn list(&self, prefix: &str, after: Option<&str>, max: Option<usize>) -> Result<Vec<String>, TransportError> {
         for attempt in 1..=HALF_MADE {
             let keys = self.listing(prefix, after, max).await?;
-            let Some(half) = keys.iter().find(|key| key.ends_with('/')) else {
+            let Some(half) = keys.iter().find(|key| half_made(key)) else {
                 return Ok(keys);
             };
             if attempt == HALF_MADE {
@@ -494,6 +493,16 @@ impl Store for S3 {
         }
         unreachable!("the last attempt returns")
     }
+}
+
+/// Whether a listing that shows `key` caught an object while it was being
+/// written. RustFS lists one as its key with a `/` at the end; Versity's
+/// gateway lists the file it is about to move into the object's place, a
+/// name that starts with a dot beside it. The last part of every key efema
+/// lists is digits.
+fn half_made(key: &str) -> bool {
+    let name = key.rsplit('/').next().unwrap_or(key);
+    name.is_empty() || name.starts_with('.')
 }
 
 impl fmt::Display for Bucket {
@@ -565,6 +574,10 @@ mod tests {
         let (bucket, asked) = listing(&["s/1/o/k/7/", "s/1/o/k/7/", "s/1/o/k/7"]).await;
         assert_eq!(bucket.0.store.list("s/1/o/k/", None, None).await.unwrap(), ["s/1/o/k/7"]);
         assert_eq!(asked.load(Ordering::SeqCst), 3);
+
+        let (bucket, asked) = listing(&["s/1/o/k/.7.sgwtmp.1796918999544543316", "s/1/o/k/7"]).await;
+        assert_eq!(bucket.0.store.list("s/1/o/k/", None, None).await.unwrap(), ["s/1/o/k/7"]);
+        assert_eq!(asked.load(Ordering::SeqCst), 2);
 
         // One that stays is not taken for an object, nor left out.
         let (bucket, asked) = listing(&["s/1/o/k/7/"]).await;
