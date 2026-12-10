@@ -29,6 +29,14 @@ use efema_proto::{Cursor, Epoch, Hash, StreamId, StreamName};
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 
 use crate::Error;
+#[cfg(target_os = "android")]
+use crate::android::try_lock;
+
+/// Takes the lock on `file`, if nobody holds it.
+#[cfg(not(target_os = "android"))]
+fn try_lock(file: &File) -> Result<(), TryLockError> {
+    file.try_lock()
+}
 
 /// The schema version this release writes and reads (`PRAGMA user_version`).
 const SCHEMA_VERSION: i64 = 4;
@@ -254,7 +262,7 @@ impl State {
             .write(true)
             .open(&lock_path)
             .map_err(|source| Error::StateLock { path: lock_path.clone(), source })?;
-        match lock.try_lock() {
+        match try_lock(&lock) {
             Ok(()) => {}
             Err(TryLockError::WouldBlock) => return Err(Error::StateBusy(path)),
             Err(TryLockError::Error(source)) => return Err(Error::StateLock { path: lock_path, source }),
