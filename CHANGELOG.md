@@ -33,6 +33,7 @@ $ git cliff --unreleased --tag vX.Y.Z --prepend CHANGELOG.md
 
 - Read a listing again when it shows a temporary name
 - Open the state on Android when built with an older Rust
+- Move off the yanked serde_core 1.0.229
 
 ### Documentation
 
