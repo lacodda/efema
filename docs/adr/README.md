@@ -30,3 +30,4 @@ earlier one says so; the earlier one is marked superseded rather than deleted.
 | [0023](0023-a-bucket-asks-a-provider-for-its-credentials.md) | A bucket asks a provider for its credentials: before they run out, and when they are refused | Accepted |
 | [0024](0024-a-stream-on-a-webdav-share.md) | A stream on a WebDAV share, kept in order by moving a filled folder onto a free name | Accepted |
 | [0025](0025-a-bucket-is-checked-against-five-services-with-no-setting-per-service.md) | A bucket is checked against five services, and their differences are taken one way, with no setting per service | Accepted |
+| [0026](0026-on-android-the-device-vouches-for-the-relay.md) | On Android the device vouches for the relay, and the app introduces itself to it first | Accepted |

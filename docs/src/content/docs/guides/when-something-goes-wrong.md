@@ -27,6 +27,11 @@ was lost goes again byte for byte and lands once; a page read and not
 acknowledged is read again. [Syncing an app](/efema/guides/syncing-an-app/#when-the-network-breaks)
 has the code.
 
+**On a phone:** an `Error::Transport` that never passes, with
+`efema::android::init` in its source, is not the network - the app has not
+made the call Android needs before it trusts a server
+([On a phone](/efema/guides/on-a-phone/#when-a-step-is-missing)).
+
 **The operator:** nothing. A relay that stops halfway through a batch has
 written none of it, and one acknowledged is on disk.
 

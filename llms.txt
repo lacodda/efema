@@ -12,7 +12,8 @@ compresses and seals every entry on the device and keeps it there until the
 relay has it - or keeps the stream in an S3 bucket or on a WebDAV share
 itself, with no relay at all (`efema`), the sealing itself (`lacodda-seal`) and the proxy that
 tears connections in the tests (`lacodda-tear`); `examples/mini-vault` is an
-app built on the client. The repository was
+app built on the client, and `examples/phone-check` the check that runs on an
+Android emulator and an iOS simulator. The repository was
 started by [lyrn](https://github.com/lacodda/lyrn) as its `workspace` form;
 `lyrn.toml` says which revision of the lacodda line's standard it carries.
 Everything below is written for people and agents alike: there is no second set

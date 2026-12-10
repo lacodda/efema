@@ -38,7 +38,9 @@ let notes = Client::open(
   is served under one, and the **access key** its operator handed out
   ([`keys`](/efema/reference/keys/)). The key opens one space of the relay;
   stream names are names in that space. HTTPS is checked against the
-  platform's trust store. Plain `http://` is accepted only to this machine -
+  platform's trust store - on Android once the app has
+  [introduced itself](/efema/guides/on-a-phone/#android-let-it-vouch-for-the-relay).
+  Plain `http://` is accepted only to this machine -
   `localhost`, `127.0.0.1`, `::1` - since the key goes with every request.
 - **`Epoch(1)`** is the format of what this version of the app writes - see
   [Epochs](#epochs).
@@ -319,6 +321,8 @@ command.
 
 ## Related
 
+- [On a phone](/efema/guides/on-a-phone/) - what Android and iOS ask of the
+  app, where the state lies there, and what to do in the background.
 - [A synced folder](/efema/guides/a-synced-folder/) - a complete app on top of
   the library, with merging.
 - [Without a server](/efema/guides/without-a-server/) - the same, through an
