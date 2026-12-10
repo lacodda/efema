@@ -1,0 +1,28 @@
+[package]
+name = "phone-check"
+version = "0.0.0"
+edition.workspace = true
+rust-version.workspace = true
+description = "What efema does on a phone, checked on one: sync over HTTPS with a certificate the device is asked about"
+license.workspace = true
+publish = false
+
+[lib]
+# A library Android's Java code loads, and one the test links.
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+efema.workspace = true
+# The relay the check syncs through runs beside it, on the device.
+efema-server.workspace = true
+
+anyhow.workspace = true
+# The HTTPS in front of that relay, as a proxy would put it there.
+tokio-rustls.workspace = true
+tokio.workspace = true
+
+[target.'cfg(target_os = "android")'.dependencies]
+jni.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/efema-proto", "crates/efema-server", "crates/efema", "crates/lacodda-seal", "crates/lacodda-tear", "examples/mini-vault"]
+members = ["crates/efema-proto", "crates/efema-server", "crates/efema", "crates/lacodda-seal", "crates/lacodda-tear", "examples/mini-vault", "examples/phone-check"]
 resolver = "3"
 
 [workspace.package]
@@ -60,12 +60,22 @@ tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
 # `tls internal`) is trusted once the CA is installed on the device.
 # Tests talk to the relay over a real socket through it, the way a client does.
 reqwest = { version = "0.13", default-features = false, features = ["rustls"] }
+# What reqwest's `rustls` is made of, named for Android alone: there the app
+# introduces itself to the system's verifier before a server can be trusted
+# (crates/efema/src/android.rs). The versions are reqwest's own - its client
+# takes the configuration of no other rustls.
+jni = { version = "0.22", default-features = false }
+libc = "0.2"
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
+rustls-platform-verifier = "0.7"
 # The vocabulary of reqwest's own body type, for a request body handed to the
 # connection a piece at a time: each piece taken is progress, the way the
 # client tells a stalled connection from a slow one.
 bytes = "1"
 http-body = "1"
 tempfile = "3"
+# HTTPS in front of a relay, for a check that a device trusts the right servers.
+tokio-rustls = { version = "0.26", default-features = false, features = ["aws_lc_rs", "tls12"] }
 
 # Argon2id is meant to be expensive, and an unoptimized build makes it about
 # ten times more so: tests that unlock keys would spend minutes on it. Only

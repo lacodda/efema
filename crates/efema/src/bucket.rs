@@ -19,7 +19,8 @@ use efema_proto::{Cursor, StreamName};
 use reqwest::header::{AUTHORIZATION, HeaderValue};
 use reqwest::{Method, StatusCode};
 
-use crate::relay::{CONNECT_TIMEOUT, InvalidUrl, address};
+use crate::http;
+use crate::relay::{InvalidUrl, address};
 use crate::store::layout::Summary;
 use crate::store::{self, Answer, Created, Glance, Object, Store, Streams, problem, xml};
 use crate::transport::{Transport, TransportError};
@@ -164,9 +165,7 @@ impl Bucket {
             (Some(host), None) => host.to_string(),
             (None, _) => unreachable!("an address has a host"),
         };
-        let http = reqwest::Client::builder()
-            .connect_timeout(CONNECT_TIMEOUT)
-            .user_agent(concat!("efema/", env!("CARGO_PKG_VERSION")))
+        let http = http::client()
             // A signature names its host: an answer that sends the request
             // elsewhere is a refusal to read, not an address to follow.
             .redirect(reqwest::redirect::Policy::none())

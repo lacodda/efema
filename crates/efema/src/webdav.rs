@@ -25,7 +25,8 @@ use efema_proto::wire::{Batch, Heads, Limits, Page, ProblemCode, Watch, Written}
 use efema_proto::{Cursor, StreamName};
 use reqwest::{Method, StatusCode, Url};
 
-use crate::relay::{CONNECT_TIMEOUT, InvalidUrl, address};
+use crate::http;
+use crate::relay::{InvalidUrl, address};
 use crate::store::layout::{self, Summary};
 use crate::store::{self, Answer, Created, Glance, Object, Store, Streams, problem, xml};
 use crate::transport::{Transport, TransportError};
@@ -123,9 +124,7 @@ impl WebDav {
         if user.is_empty() || user.contains(':') || user.chars().any(char::is_control) {
             return Err(InvalidUrl::new(url, WHAT, "the user is a name without ':' in it"));
         }
-        let http = reqwest::Client::builder()
-            .connect_timeout(CONNECT_TIMEOUT)
-            .user_agent(concat!("efema/", env!("CARGO_PKG_VERSION")))
+        let http = http::client()
             // The login goes with every request: an answer that sends one
             // elsewhere is not followed there.
             .redirect(reqwest::redirect::Policy::none())

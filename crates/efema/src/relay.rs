@@ -8,11 +8,9 @@ use efema_proto::{AccessKey, Cursor, MEDIA_TYPE, StreamName};
 use reqwest::header::{AUTHORIZATION, CONTENT_TYPE, HeaderMap, HeaderValue};
 use reqwest::{RequestBuilder, StatusCode, Url};
 
+use crate::http;
 use crate::stall::{Pulse, STALL, Upload};
 use crate::transport::{Transport, TransportError};
-
-/// How long reaching the relay - or a bucket - may take.
-pub(crate) const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// An efema relay, reached over HTTPS - or over plain HTTP on this machine -
 /// with an access key that opens one of its spaces.
@@ -24,10 +22,11 @@ pub(crate) const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 ///
 /// HTTPS is verified against the platform's trust store, so a relay behind a
 /// proxy with a private certificate authority is trusted once that authority
-/// is installed on the device. Plain HTTP is for a relay on the device
-/// itself: the key goes with every request, and over plain HTTP across a
-/// network anyone on the way would read it. The relay refuses such a request
-/// too; this refuses to send it.
+/// is installed on the device. An Android app introduces itself to the
+/// system first, with `efema::android::init`. Plain HTTP is for a relay on
+/// the device itself: the key goes with every request, and over plain HTTP
+/// across a network anyone on the way would read it. The relay refuses such
+/// a request too; this refuses to send it.
 ///
 /// ```
 /// let key: efema::AccessKey = std::env::var("EFEMA_KEY")
@@ -97,11 +96,7 @@ impl Relay {
     pub fn new(url: &str, key: AccessKey) -> Result<Self, InvalidUrl> {
         const WHAT: &str = "a relay address";
         let parsed = address(url, WHAT)?;
-        let http = reqwest::Client::builder()
-            .connect_timeout(CONNECT_TIMEOUT)
-            .user_agent(concat!("efema/", env!("CARGO_PKG_VERSION")))
-            .build()
-            .map_err(|e| InvalidUrl::new(url, WHAT, &e.to_string()))?;
+        let http = http::client().build().map_err(|e| InvalidUrl::new(url, WHAT, &e.to_string()))?;
         let mut authorization =
             HeaderValue::from_str(&format!("Bearer {}", key.expose())).expect("an access key is printable ASCII");
         authorization.set_sensitive(true);

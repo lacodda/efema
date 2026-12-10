@@ -82,6 +82,15 @@
 //! [`STALL`], and what was being sent waits like any other. A request that
 //! keeps moving is never cut, however slow the network.
 //!
+//! # On a phone
+//!
+//! The crate builds for Android and iOS and works there as it does on a
+//! desktop. An Android app calls `efema::android::init` as it starts - a
+//! module of that target alone - before its first sync over HTTPS. What else
+//! a phone changes - where the state lives, what to do when the app goes to
+//! the background - is on the guide
+//! [On a phone](https://lacodda.github.io/efema/guides/on-a-phone/).
+//!
 //! # Epochs
 //!
 //! A client writes in its app's epoch and reads up to it. When a newer
@@ -90,12 +99,15 @@
 //! write ([`Error::EpochBehind`]) - instead of misreading the newer format or
 //! mixing the older one in.
 
+#[cfg(target_os = "android")]
+pub mod android;
 mod bucket;
 mod client;
 mod copy;
 mod doctor;
 mod envelope;
 mod error;
+mod http;
 mod relay;
 mod stall;
 mod state;

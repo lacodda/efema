@@ -29,6 +29,15 @@ thiserror.workspace = true
 tokio = { workspace = true, features = ["rt"] }
 zstd.workspace = true
 
+# Android trusts a server through Java code of its own, which an app has to
+# hand it (`efema::android`). The verifier is the one reqwest would use, in a
+# copy this crate introduces itself; `rustls` is there to pass it on.
+[target.'cfg(target_os = "android")'.dependencies]
+jni.workspace = true
+libc.workspace = true
+rustls.workspace = true
+rustls-platform-verifier.workspace = true
+
 [dev-dependencies]
 # Stands that answer like S3 where no real service shows it on demand: one
 # that lets every write through without a bucket to test against, a listing
