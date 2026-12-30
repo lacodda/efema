@@ -2,7 +2,7 @@
 #
 # The scripts run under `bash -e`: a curl to a service that is not up yet -
 # refused or reset - is let through to its loop with `|| true`, or the first
-# reset would fail the step (as it failed the first push of v0.12.0).
+# reset would fail the step, as it once did.
 
 set -euo pipefail
 
