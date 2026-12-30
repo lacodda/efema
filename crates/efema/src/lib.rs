@@ -99,7 +99,12 @@
 //! write ([`Error::EpochBehind`]) - instead of misreading the newer format or
 //! mixing the older one in.
 
-#[cfg(target_os = "android")]
+#![cfg_attr(docsrs, feature(doc_cfg))]
+
+// docs.rs builds the pages of one system, and it is not Android: there the
+// module is shown for what an app writes, and marked for what it runs on.
+#[cfg(any(target_os = "android", docsrs))]
+#[cfg_attr(docsrs, doc(cfg(target_os = "android")))]
 pub mod android;
 mod bucket;
 mod client;

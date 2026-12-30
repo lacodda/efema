@@ -265,6 +265,16 @@ jobs:
         run: cargo doc -p efema --no-deps --target "$TARGET"
         env:
           RUSTDOCFLAGS: -D warnings
+      # As docs.rs builds them: for Linux, on nightly, with `docsrs` set. The
+      # module only Android has is on those pages, or an app's author looking
+      # for `efema::android` finds nothing.
+      - uses: dtolnay/rust-toolchain@nightly
+      - name: The pages docs.rs shows
+        run: |
+          cargo +nightly doc -p efema --no-deps
+          grep -q 'Available on' target/doc/efema/android/fn.init.html
+        env:
+          RUSTDOCFLAGS: --cfg docsrs -D warnings
 
   # The client on Android, the oldest release it is held to and a new one:
   # its tests as programs on an emulator, then an app that syncs over HTTPS
