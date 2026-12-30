@@ -60,7 +60,7 @@ relay too.
 
 ```console
 $ efema-server serve
-2026-12-10T18:53:56.212999Z  INFO efema-server 0.14.0 listening on http://127.0.0.1:2451, data in /home/you/.local/share/efema
+2026-12-10T18:53:56.212999Z  INFO efema-server 0.15.0 listening on http://127.0.0.1:2451, data in /home/you/.local/share/efema
 2026-12-10T18:53:56.213223Z  INFO answering this machine and HTTPS forwarded by 127.0.0.0/8, ::1/128; batches up to 16777216 bytes, entries up to 8388608, 8589934592 bytes a space, 600 requests a minute a key
 ```
 

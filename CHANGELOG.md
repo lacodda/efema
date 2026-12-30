@@ -23,6 +23,71 @@ A release is added with:
 $ git cliff --unreleased --tag vX.Y.Z --prepend CHANGELOG.md
 ```
 
+## [0.15.0] - 2026-12-30
+
+### Breaking Changes
+
+- **A stream begun on a share lies in layout 2**: a stream begun on a WebDAV share by this release is kept
+in folders, layout 2 of the format, and a device with an older release
+does not read it: it says that the app needs an update. Update every
+device before one of them begins a new stream on a share. A stream begun
+by an older release goes on in layout 1, and nothing has to be moved. On
+Nextcloud and ownCloud, where two devices could take one place in the
+order, only this release writes safely. A relay moves its database to
+schema 5 on its first start, and an older one no longer opens it.
+
+### Features
+
+- Do not use a connection from before a sleep
+- Remove a stream
+- Invite a device with one line of text
+- Keep a long stream on a share cheap to open
+- Say whether an error can pass by waiting
+
+### Bug Fixes
+
+- Unpack with the system's tar on Windows
+- Start a stream with credentials held to a prefix
+- Let one writer at a time take a place on a share
+- Let go of a share's connection before the server does
+- Keep what is said to this machine on it
+- Read a share that refuses every write
+- Tell a refusal from no answer in the doctor's report
+- Stop when a stream is gone, pause when a sync fails
+- Advise starting over only where the stream is gone
+- Say that an empty object is empty
+- Wait twenty seconds for a name another request holds
+
+### Documentation
+
+- Show the relay's start and the server upgrade to 0.14.0 as they printed
+- Show the android module on docs.rs
+- Say which address of a bucket to take, and what 0.14 could not do
+- What a long stream on a share costs, and why it lies in folders
+- The status at 0.15, and what a start costs on a slow server
+- Rclone's S3 refuses an empty object, and is no place for a stream
+- Compare the two layouts where a request is slow
+- A stream begun on a share lies in layout 2
+
+### Testing
+
+- An invitation with a letter too many is damaged
+- The invitation's page is not a command's
+- Wait for a kept connection, and run no relay on a phone
+- Fail where a share's test would hang, and time the wake itself
+- A new folder that a proxy asked for twice
+
+### Build
+
+- Update the dependencies
+
+### CI
+
+- Run macOS daily and before a release, not on every push
+- Check shares against Nextcloud and ownCloud as well
+- Check a bucket at both forms of its address
+- Say why without naming a release
+
 ## [0.14.0] - 2026-12-10
 
 ### Features
