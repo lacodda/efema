@@ -60,20 +60,25 @@ The same measurement in layout 2:
 A write takes 8.8 ms where it took 7.8: a request makes the folder of the offer
 before it is needed. The time does not grow with the stream in either layout.
 
-**Where a request is slow, a short stream pays for the long one.** Four listings
-are four requests, one after another. ownCloud Infinite Scale takes some 60 ms
-for each:
+**Where a request is slow, a short stream pays for the long one.** A start is
+six requests, one after another, where it was three. On the servers that take
+tens of milliseconds for each:
 
-| Batches in the stream | Layout 1 | Layout 2 |
-| --- | --- | --- |
-| 200 | 57 KB, 127 ms | 10 KB, 343 ms |
-| 1 000 | 268 KB, 155 ms | 12 KB, 329 ms |
-| 3 000 | 796 KB, 230 ms | 18 KB, 398 ms |
+| Batches | ownCloud, layout 1 | ownCloud, layout 2 | Nextcloud, layout 1 | Nextcloud, layout 2 |
+| --- | --- | --- | --- | --- |
+| 200 | 57 KB, 127 ms | 10 KB, 343 ms | 60 KB, 126 ms | 12 KB, 359 ms |
+| 1 000 | 268 KB, 155 ms | 12 KB, 329 ms | 282 KB, 127 ms | 14 KB, 348 ms |
+| 3 000 | 796 KB, 230 ms | 18 KB, 398 ms | 836 KB, 185 ms | 20 KB, 371 ms |
+
+Read the times with care: the layouts were measured on two runners, and the
+second took about 1.6 times as long for a bare request (46 ms and 28 on
+ownCloud, 53 and 31 on Nextcloud). On one machine a start costs about a tenth of
+a second more than it did, and a write - 0.6 to 0.7 s there - what it did.
 
 That is once per start of the app: the device looks for the next batch by its
-name after that. Two tenths of a second at the start are worth not having a
-start that grows without end, and the format is the part that cannot be changed
-later. How a device finds its place at the start can be: see below.
+name after that. A tenth of a second is worth not having a start that grows
+without end, and the format is the part that cannot be changed later. How a
+device finds its place at the start can be: see below.
 
 ## Alternatives
 
