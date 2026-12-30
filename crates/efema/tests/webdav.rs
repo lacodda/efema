@@ -126,6 +126,26 @@ fn batch(entries: &[&[u8]], stream: Option<StreamId>) -> Batch {
     Batch { epoch: Epoch(1), entries: entries.iter().map(|e| e.to_vec()).collect(), stream, first: None }
 }
 
+/// Appends as an app does: what can pass by waiting is sent again. Nextcloud,
+/// with a dozen requests at once on a runner's few cores, now and then answers
+/// one with `500` or holds a name past the client's patience - nothing a test
+/// of the order should fail for, as a batch sent again lands once. Also says
+/// whether it was sent more than once: then who wrote it cannot be told.
+async fn landed(share: &WebDav, stream: &StreamName, batch: &Batch) -> (efema::wire::Written, bool) {
+    let mut refused = Vec::new();
+    loop {
+        match share.append(stream, batch).await {
+            Ok(landed) => return (landed, !refused.is_empty()),
+            Err(e) => {
+                let error = Error::from(e);
+                assert!(error.is_temporary() && refused.len() < 5, "after {refused:?}: {error:?}");
+                refused.push(error.to_string());
+                tokio::time::sleep(Duration::from_secs(1)).await;
+            }
+        }
+    }
+}
+
 /// Every entry of `stream`, read page by page through `transport` - each
 /// entry checked to follow the one before it.
 async fn everything(transport: &impl Transport, stream: &StreamName, page: usize) -> Vec<Entry> {
@@ -217,14 +237,9 @@ async fn writers_at_once_land_whole_batches_in_one_order() {
                         entry
                     })
                     .collect();
-                let landed = share
-                    .append(
-                        &stream,
-                        &Batch { epoch: Epoch(1), entries: entries.clone(), stream: Some(id), first: None },
-                    )
-                    .await
-                    .unwrap();
-                assert!(!landed.repeated);
+                let batch = Batch { epoch: Epoch(1), entries: entries.clone(), stream: Some(id), first: None };
+                let (landed, again) = landed(&share, &stream, &batch).await;
+                assert!(!landed.repeated || again);
                 assert_eq!(landed.last - landed.first + 1, entries.len() as u64);
                 written.push((landed, entries));
             }
@@ -257,8 +272,7 @@ async fn devices_creating_one_stream_at_once_share_it() {
         let stream = at.fresh("created");
         let (one, other) = (at.share(), at.share());
         let (first, second) = (batch(&[b"from one"], None), batch(&[b"from the other"], None));
-        let (a, b) = tokio::join!(one.append(&stream, &first), other.append(&stream, &second));
-        let (a, b) = (a.unwrap(), b.unwrap());
+        let ((a, _), (b, _)) = tokio::join!(landed(&one, &stream, &first), landed(&other, &stream, &second));
         assert_eq!(a.stream, b.stream, "two incarnations of one name");
         let mut read = texts(&everything(&at.share(), &stream, 100).await);
         read.sort();
@@ -317,18 +331,20 @@ async fn a_batch_sent_from_several_places_at_once_lands_once() {
             tasks.push(tokio::spawn(async move {
                 let share = at.share();
                 barrier.wait().await;
-                let written = share.append(&stream, &batch(&[entry.as_bytes()], Some(id))).await.unwrap();
-                (task < TWINS, written)
+                let (written, again) = landed(&share, &stream, &batch(&[entry.as_bytes()], Some(id))).await;
+                (task < TWINS, written, again)
             }));
         }
-        let mut twins = Vec::new();
+        let (mut twins, mut any_again) = (Vec::new(), false);
         for task in tasks {
-            let (is_twin, written) = task.await.unwrap();
+            let (is_twin, written, again) = task.await.unwrap();
             if is_twin {
                 twins.push(written);
+                any_again |= again;
             }
         }
-        assert_eq!(twins.iter().filter(|w| !w.repeated).count(), 1, "round {round}: {twins:?}");
+        let wrote = twins.iter().filter(|w| !w.repeated).count();
+        assert!(wrote == 1 || (wrote == 0 && any_again), "round {round}: {twins:?}");
         assert!(twins.iter().all(|w| (w.first, w.last) == (twins[0].first, twins[0].last)), "round {round}: {twins:?}");
         let read = texts(&everything(&at.share(), &stream, 1000).await);
         assert_eq!(read.iter().filter(|text| **text == twin).count(), 1, "round {round}: {read:?}");
@@ -364,7 +380,7 @@ async fn whichever_answer_is_lost_a_batch_sent_again_lands_once() {
         let first = torn.append(&stream, &one).await;
         tear.disarm();
         // Again, from a device with no memory of the first try.
-        let again = at.through(tear.addr()).append(&stream, &one).await.unwrap_or_else(|e| panic!("{cut:?}: {e}"));
+        let (again, _) = landed(&at.through(tear.addr()), &stream, &one).await;
         if let Ok(first) = first {
             assert!(again.repeated, "{cut:?}: sent twice, written twice");
             assert_eq!((again.first, again.last), (first.first, first.last));

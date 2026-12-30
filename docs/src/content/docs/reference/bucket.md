@@ -333,8 +333,9 @@ release.
 
 Every request carries the login in HTTP Basic authentication. A request
 answered `423 Locked` is sent again after a pause that grows from 20 ms to
-half a second, ten times at most: some servers hold a name for as long as a
-request on it lasts, and refuse a second one with it before doing anything.
+half a second, for twenty seconds: some servers hold a name for as long as a
+request on it lasts, and refuse a second one with it before doing anything -
+and with several devices at once a small server takes seconds for a request.
 
 ### What changes
 

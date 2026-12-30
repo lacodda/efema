@@ -48,6 +48,10 @@ pub(super) struct Stand {
     pub(super) torn: Mutex<Option<Asked>>,
     /// Which requests are answered with a fault, nothing done.
     pub(super) faulty: Mutex<Option<Asked>>,
+    /// Which requests are refused with `423`, nothing done, and for how long
+    /// after the first of them.
+    pub(super) locked: Mutex<Option<(Asked, Duration)>>,
+    pub(super) locked_since: Mutex<Option<Instant>>,
     /// Whether nothing is written, by anyone: as `rclone serve webdav
     /// --read-only` says it.
     pub(super) read_only: AtomicBool,
@@ -184,6 +188,12 @@ impl Stand {
         self.asked.lock().unwrap().push(what.clone());
         if self.faulty.lock().unwrap().is_some_and(|faulty| faulty(&what)) {
             return Status::INTERNAL_SERVER_ERROR.into_response();
+        }
+        if let Some((held, long)) = *self.locked.lock().unwrap()
+            && held(&what)
+            && self.locked_since.lock().unwrap().get_or_insert_with(Instant::now).elapsed() < long
+        {
+            return Status::LOCKED.into_response();
         }
         self.stopped(At::Arrival, &what).await;
         let body = axum::body::to_bytes(request.into_body(), usize::MAX).await.unwrap().to_vec();

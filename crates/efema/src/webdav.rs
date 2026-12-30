@@ -24,7 +24,7 @@ mod stand;
 
 use std::fmt;
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use bytes::Bytes;
 use efema_proto::wire::{Batch, Heads, Limits, Page, ProblemCode, Watch, Written};
@@ -55,8 +55,10 @@ const DEPTH: usize = 16;
 /// server hangs up is never answered.
 const KEPT: Duration = Duration::from_secs(4);
 
-/// How many times a request refused with `423` is sent again.
-const LOCKED_TRIES: u32 = 10;
+/// How long a request refused with `423` is sent again for. A name is held
+/// for as long as a request on it lasts, and with several devices writing at
+/// once a small server takes seconds for one.
+const LOCKED_FOR: Duration = Duration::from_secs(20);
 
 /// The pause before the `attempt`-th sending of a request refused with
 /// `423`: growing from 20 ms to half a second, with up to as much again at
@@ -240,11 +242,11 @@ impl Share {
 
     /// Sends a request with the login on it, and reads the answer whole.
     ///
-    /// A `423` is sent again, after a pause that grows, for a few seconds: a
+    /// A `423` is sent again, after a pause that grows, for [`LOCKED_FOR`]: a
     /// server that holds a name for as long as a request on it lasts - as
-    /// Go's `x/net/webdav` under `rclone serve webdav` does - refuses a
-    /// second request on the name with it, before doing anything. A name
-    /// still locked after that is answered as it is.
+    /// Go's `x/net/webdav` under `rclone serve webdav` does, and Nextcloud -
+    /// refuses a second request on the name with it, before doing anything. A
+    /// name still locked after that is answered as it is.
     async fn send(
         &self,
         method: &str,
@@ -255,13 +257,14 @@ impl Share {
         let method = Method::from_bytes(method.as_bytes()).expect("a method efema sends is a token");
         let body = body.map(Bytes::from);
         let mut attempt = 0;
+        let began = Instant::now();
         loop {
             let mut request = self.http.request(method.clone(), url).basic_auth(&self.user, Some(&self.password));
             for (name, value) in headers {
                 request = request.header(*name, *value);
             }
             let answer = store::exchange(&self.http, request, body.clone(), &self.base()).await?;
-            if answer.status != StatusCode::LOCKED || attempt == LOCKED_TRIES {
+            if answer.status != StatusCode::LOCKED || began.elapsed() >= LOCKED_FOR {
                 return Ok(answer);
             }
             attempt += 1;
@@ -650,12 +653,23 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_locked_name_is_tried_again_for_a_few_seconds_at_most() {
-        let pauses: Vec<Duration> = (1..=LOCKED_TRIES).map(pause).collect();
+    fn the_pause_before_a_locked_name_grows_to_half_a_second() {
+        let pauses: Vec<Duration> = (1..=40).map(pause).collect();
         assert!(pauses.iter().all(|p| *p >= Duration::from_millis(20) && *p <= Duration::from_secs(1)), "{pauses:?}");
-        assert!(pause(1) <= Duration::from_millis(40) && pause(LOCKED_TRIES) >= Duration::from_millis(320));
-        let most: Duration = (1..=LOCKED_TRIES).map(|_| Duration::from_secs(1)).sum();
-        assert!(most <= Duration::from_secs(10));
+        assert!(pause(1) <= Duration::from_millis(40) && pause(40) >= Duration::from_millis(320));
+    }
+
+    /// A small server with several devices at once holds a name for longer
+    /// than one request of its own takes: seconds, and the batch still lands.
+    /// One that never lets go is not waited for without end.
+    #[tokio::test]
+    async fn a_name_locked_for_seconds_is_waited_for() {
+        let (stand, base) = Stand::start(Duration::ZERO).await;
+        *stand.locked.lock().unwrap() = Some((|asked| asked.starts_with("PUT "), Duration::from_secs(6)));
+        let began = Instant::now();
+        Streams::new(share(&base, LONG)).append(&NOTES, &one("late")).await.unwrap();
+        assert!(began.elapsed() >= Duration::from_secs(6), "{:?}", began.elapsed());
+        const { assert!(LOCKED_FOR.as_secs() < crate::STALL.as_secs()) };
     }
 
     #[test]

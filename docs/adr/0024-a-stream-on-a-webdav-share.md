@@ -60,7 +60,8 @@ The rest follows from what WebDAV lacks:
   the client makes what is missing and moves once more; then it looks for
   the object with a `GET`.
 - **A `423 Locked` is sent again**, after a pause that grows, for a few
-  seconds. Go's `x/net/webdav`, under `rclone serve webdav`, holds a name
+  seconds - for twenty since 0.15: eight devices writing at once held a
+  Nextcloud's names for longer than three. Go's `x/net/webdav`, under `rclone serve webdav`, holds a name
   while a request on it lasts and refuses a second one with `423` before
   doing anything.
 - **The login is HTTP Basic**, a user and a password with every request, as
