@@ -616,6 +616,31 @@ mod tests {
         (Bucket::new(&format!("http://{addr}/notes"), "us-east-1", credentials()).unwrap(), asked)
     }
 
+    /// Amazon S3 refuses a `PUT` that does not say how long its body is, one
+    /// with nothing in it as well - and other services let it pass, so none
+    /// of those the tests sync through shows it missing.
+    #[tokio::test]
+    async fn an_empty_object_says_that_it_is_empty() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let bucket =
+            Bucket::new(&format!("http://{}/notes", listener.local_addr().unwrap()), "us-east-1", credentials())
+                .unwrap();
+        let service = async {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut head = Vec::new();
+            while !head.ends_with(b"\r\n\r\n") {
+                head.push(stream.read_u8().await.unwrap());
+            }
+            stream.write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 0\r\n\r\n").await.unwrap();
+            String::from_utf8(head).unwrap().to_ascii_lowercase()
+        };
+        let (made, head) = tokio::join!(bucket.0.store.offer("notes/o/1"), service);
+        made.unwrap();
+        assert!(head.starts_with("put ") && head.contains("\r\ncontent-length: 0\r\n"), "{head}");
+        assert_eq!(head.matches("content-length").count(), 1, "{head}");
+    }
+
     #[tokio::test]
     async fn a_listing_that_caught_an_object_half_made_is_read_again() {
         use std::sync::atomic::Ordering;

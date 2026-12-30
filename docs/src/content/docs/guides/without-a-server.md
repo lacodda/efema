@@ -69,6 +69,10 @@ them, with nothing to set - why, in
   write for credentials that only read only when the same credentials can
   read the bucket; otherwise the device is refused, and told the service's
   reason.
+- **An empty object.** Amazon S3, by its documentation, refuses a `PUT` that
+  does not say how long it is, and `rclone serve s3` does; the services above
+  let it pass. efema says that an empty object is empty since 0.15. An older
+  release does not, and what it pushes to such a service waits on the device.
 - **A missing object that is "not allowed".** Asked by credentials that may
   not list the whole bucket, RustFS, from 1.1, does not say that an object is
   missing - nor, by its documentation, does Amazon S3; efema learns it from a

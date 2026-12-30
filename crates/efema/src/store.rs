@@ -162,6 +162,9 @@ pub(crate) async fn exchange(
     let (request, pulse) = match body {
         Some(body) => {
             let pulse = http.pulse(STALL);
+            // Of a body with nothing in it the HTTP client says nothing at
+            // all, and Amazon S3 refuses a `PUT` with no length (`411`).
+            let request = if body.is_empty() { request.header(reqwest::header::CONTENT_LENGTH, 0) } else { request };
             let upload = Upload::new(body, pulse.clone(), STALL);
             (request.body(reqwest::Body::wrap(upload)), pulse)
         }
