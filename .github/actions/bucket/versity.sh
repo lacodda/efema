@@ -11,7 +11,7 @@ secret=not-a-secret-a-throwaway-versity
 docker run -d --name bucket -p 127.0.0.1:9000:7070 \
   -e ROOT_ACCESS_KEY="$key" -e ROOT_SECRET_KEY="$secret" \
   --entrypoint sh versity/versitygw:latest \
-  -c 'mkdir -p /tmp/data /tmp/iam && exec versitygw --iam-dir /tmp/iam posix /tmp/data'
+  -c 'mkdir -p /tmp/data /tmp/iam && exec versitygw --virtual-domain '"$domain"' --iam-dir /tmp/iam posix /tmp/data'
 up
 release "$(docker exec bucket versitygw --version | head -1)"
 make_bucket "$key:$secret"

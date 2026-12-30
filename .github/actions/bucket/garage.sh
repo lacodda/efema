@@ -25,7 +25,7 @@ rpc_secret = "0000000000000000000000000000000000000000000000000000000000000001"
 [s3_api]
 s3_region = "$region"
 api_bind_addr = "[::]:3900"
-root_domain = ".s3.garage.localhost"
+root_domain = ".$domain"
 TOML
 
 docker run -d --name bucket -p 127.0.0.1:9000:3900 \

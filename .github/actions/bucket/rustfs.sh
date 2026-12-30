@@ -9,7 +9,7 @@ secret=not-a-secret-a-throwaway-rustfs
 admin="$key:$secret"
 
 docker run -d --name bucket -p 127.0.0.1:9000:9000 \
-  -e RUSTFS_ACCESS_KEY="$key" -e RUSTFS_SECRET_KEY="$secret" \
+  -e RUSTFS_ACCESS_KEY="$key" -e RUSTFS_SECRET_KEY="$secret" -e RUSTFS_SERVER_DOMAINS="$domain" \
   rustfs/rustfs:latest /data
 up
 release "$(docker exec bucket rustfs --version | head -1)"

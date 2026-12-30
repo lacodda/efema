@@ -8,6 +8,9 @@ set -euo pipefail
 
 bucket=efema-test
 endpoint=http://127.0.0.1:9000
+# Each service is told this domain, and serves the bucket as a host under it
+# too: the name is this machine by definition, so nothing has to resolve it.
+domain=localhost
 region=us-east-1
 
 # Says a variable to the steps after this one.
@@ -15,10 +18,12 @@ say() {
   echo "$1=$2" >> "$GITHUB_ENV"
 }
 
-# Says the bucket, its region and what the service does with
+# Says the bucket - its address with the bucket as the path, and the one with
+# the bucket as the host - its region and what the service does with
 # `If-None-Match: *`: `honoured`, or `ignored`.
 say_bucket() {
   say EFEMA_TEST_BUCKET "$endpoint/$bucket"
+  say EFEMA_TEST_BUCKET_BY_HOST "http://$bucket.$domain:9000"
   say EFEMA_TEST_BUCKET_REGION "$region"
   say EFEMA_TEST_BUCKET_CONDITION "$1"
 }

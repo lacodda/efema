@@ -25,7 +25,8 @@ JSON
 
 docker run -d --name bucket -p 127.0.0.1:9000:8333 \
   -v "$RUNNER_TEMP/seaweedfs/s3.json:/etc/seaweedfs/s3.json:ro" \
-  chrislusf/seaweedfs:latest server -dir=/data -s3 -s3.config=/etc/seaweedfs/s3.json -volume.max=10
+  chrislusf/seaweedfs:latest server -dir=/data -s3 -s3.config=/etc/seaweedfs/s3.json \
+  -s3.domainName="$domain" -volume.max=10
 up
 release "$(docker exec bucket weed version | head -1)"
 make_bucket efema-admin:not-a-secret-the-admin

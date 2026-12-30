@@ -2,8 +2,9 @@
 //! every service of the job `bucket`'s matrix; on a developer's machine,
 //! any bucket.
 //!
-//! The bucket comes from the environment - `EFEMA_TEST_BUCKET` (its address,
-//! `http://127.0.0.1:9000/efema-test`), `EFEMA_TEST_BUCKET_REGION`
+//! The bucket comes from the environment - `EFEMA_TEST_BUCKET` (its address
+//! in either form, `http://127.0.0.1:9000/efema-test` or
+//! `http://efema-test.localhost:9000`), `EFEMA_TEST_BUCKET_REGION`
 //! (`us-east-1` if unset), `EFEMA_TEST_BUCKET_KEY` and
 //! `EFEMA_TEST_BUCKET_SECRET`, and credentials to the same bucket that only
 //! read it - `EFEMA_TEST_BUCKET_READER_KEY` and
@@ -137,14 +138,30 @@ impl Settings {
     /// hands `credentials` out.
     fn through_with(&self, proxy: SocketAddr, credentials: impl CredentialsProvider) -> Bucket {
         let mut url = self.url.clone();
-        url.set_ip_host(proxy.ip()).unwrap();
+        // A bucket that is its own host keeps its name: the proxy is on this
+        // machine, and so is every name under `localhost`.
+        match self.own_host() {
+            Some(_) => assert!(proxy.ip().is_loopback()),
+            None => url.set_ip_host(proxy.ip()).unwrap(),
+        }
         url.set_port(Some(proxy.port())).unwrap();
         Bucket::new(url.as_str(), &self.region, credentials).unwrap()
     }
 
+    /// The bucket's host, if the address names the bucket by it.
+    fn own_host(&self) -> Option<&str> {
+        self.url.host_str().filter(|_| self.url.path() == "/")
+    }
+
     /// Where the bucket's service listens.
     fn upstream(&self) -> SocketAddr {
-        self.url.socket_addrs(|| None).unwrap()[0]
+        match self.own_host() {
+            // Not a question for a resolver, here as in the library.
+            Some(host) if host.ends_with(".localhost") => {
+                (std::net::Ipv4Addr::LOCALHOST, self.url.port_or_known_default().unwrap()).into()
+            }
+            _ => self.url.socket_addrs(|| None).unwrap()[0],
+        }
     }
 
     /// A stream name no other test and no other run has used.
@@ -1214,8 +1231,10 @@ async fn the_condition_is_probed_and_a_service_that_ignores_it_is_not_written_to
 async fn a_bucket_that_is_not_there_is_not_taken_for_one_that_only_reads() {
     let Some(at) = Settings::from_env() else { return };
     let mut url = at.url.clone();
-    let path = format!("{}-not-there", url.path().trim_end_matches('/'));
-    url.set_path(&path);
+    match at.own_host().and_then(|host| host.split_once('.')) {
+        Some((bucket, domain)) => url.set_host(Some(&format!("{bucket}-not-there.{domain}"))).unwrap(),
+        None => url.set_path(&format!("{}-not-there", at.url.path().trim_end_matches('/'))),
+    }
     for credentials in [at.credentials(), Credentials::new(&at.reader.0, &at.reader.1)] {
         let bucket = Bucket::new(url.as_str(), &at.region, credentials).unwrap();
         let (code, _) = refusal(bucket.limits().await);

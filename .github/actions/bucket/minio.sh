@@ -10,7 +10,7 @@ secret=not-a-secret-a-throwaway-minio
 admin="$key:$secret"
 
 docker run -d --name bucket -u 0 -p 127.0.0.1:9000:9000 \
-  -e MINIO_ROOT_USER="$key" -e MINIO_ROOT_PASSWORD="$secret" \
+  -e MINIO_ROOT_USER="$key" -e MINIO_ROOT_PASSWORD="$secret" -e MINIO_DOMAIN="$domain" \
   cgr.dev/chainguard/minio:latest server /data
 up
 release "$(docker exec bucket minio --version | head -1)"

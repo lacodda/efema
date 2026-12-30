@@ -139,6 +139,12 @@ jobs:
           service: ${{ matrix.service }}
       - name: Test against the bucket
         run: cargo test -p efema --test bucket
+      # The other of the two forms an address comes in: the bucket is the
+      # host, and the path a request signs starts at the key.
+      - name: Test against the bucket as a host of its own
+        run: |
+          test -n "$EFEMA_TEST_BUCKET_BY_HOST"
+          EFEMA_TEST_BUCKET="$EFEMA_TEST_BUCKET_BY_HOST" cargo test -p efema --test bucket
       # An STS of this kind takes no role's name and hands out its own user's
       # rights; the ARN is the one MinIO's documentation asks for.
       - name: 5080 files up and down through the bucket
