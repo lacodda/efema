@@ -19,7 +19,7 @@ use efema_proto::{Cursor, StreamName};
 use reqwest::header::{AUTHORIZATION, HeaderValue};
 use reqwest::{Method, StatusCode};
 
-use crate::http;
+use crate::http::Http;
 use crate::relay::{InvalidUrl, address};
 use crate::store::layout::Summary;
 use crate::store::{self, Answer, Created, Glance, Object, Store, Streams, problem, xml};
@@ -93,7 +93,7 @@ pub(crate) struct S3 {
     region: String,
     /// Shared with every prefix of the bucket.
     credentials: Arc<Keeper>,
-    http: reqwest::Client,
+    http: Http,
 }
 
 /// The code S3 refused with, if the answer is a refusal that says.
@@ -165,11 +165,9 @@ impl Bucket {
             (Some(host), None) => host.to_string(),
             (None, _) => unreachable!("an address has a host"),
         };
-        let http = http::client()
-            // A signature names its host: an answer that sends the request
-            // elsewhere is a refusal to read, not an address to follow.
-            .redirect(reqwest::redirect::Policy::none())
-            .build()
+        // A signature names its host: an answer that sends the request
+        // elsewhere is a refusal to read, not an address to follow.
+        let http = Http::new(|client| client.redirect(reqwest::redirect::Policy::none()))
             .map_err(|e| InvalidUrl::new(url, WHAT, &e.to_string()))?;
         Ok(Self(Arc::new(Streams::new(S3 {
             origin: format!("{}://{host}", parsed.scheme()),
@@ -320,7 +318,7 @@ impl S3 {
         let mut authorization = HeaderValue::from_str(&signed).expect("a signature is printable ASCII");
         authorization.set_sensitive(true);
         request = request.header(AUTHORIZATION, authorization);
-        store::exchange(request, body, &self.base()).await
+        store::exchange(&self.http, request, body, &self.base()).await
     }
 
     fn no_credentials(&self, source: ProviderError) -> TransportError {

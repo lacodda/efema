@@ -80,7 +80,9 @@
 //! A connection that goes silent - a network dropped without a word, a proxy
 //! whose upstream hung - is given up on once nothing has moved on it for
 //! [`STALL`], and what was being sent waits like any other. A request that
-//! keeps moving is never cut, however slow the network.
+//! keeps moving is never cut, however slow the network. The time the device
+//! was asleep counts as silence, and a connection from before a sleep is not
+//! used again: an app that comes back goes on with the client it has.
 //!
 //! # On a phone
 //!
@@ -114,6 +116,7 @@ mod envelope;
 mod error;
 mod http;
 mod relay;
+mod sleep;
 mod stall;
 mod state;
 mod store;

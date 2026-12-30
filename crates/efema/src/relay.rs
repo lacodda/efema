@@ -6,10 +6,10 @@ use std::time::Duration;
 use efema_proto::wire::{self, Batch, Heads, Limits, Page, Problem, Watch, Written};
 use efema_proto::{AccessKey, Cursor, MEDIA_TYPE, StreamName};
 use reqwest::header::{AUTHORIZATION, CONTENT_TYPE, HeaderMap, HeaderValue};
-use reqwest::{RequestBuilder, StatusCode, Url};
+use reqwest::{Method, RequestBuilder, StatusCode, Url};
 
-use crate::http;
-use crate::stall::{Pulse, STALL, Upload};
+use crate::http::Http;
+use crate::stall::{STALL, Upload};
 use crate::transport::{Transport, TransportError};
 
 /// An efema relay, reached over HTTPS - or over plain HTTP on this machine -
@@ -41,7 +41,7 @@ use crate::transport::{Transport, TransportError};
 #[derive(Clone)]
 pub struct Relay {
     base: String,
-    http: reqwest::Client,
+    http: Http,
     /// `Bearer <key>`, marked sensitive so no HTTP layer prints it.
     authorization: HeaderValue,
 }
@@ -96,7 +96,7 @@ impl Relay {
     pub fn new(url: &str, key: AccessKey) -> Result<Self, InvalidUrl> {
         const WHAT: &str = "a relay address";
         let parsed = address(url, WHAT)?;
-        let http = http::client().build().map_err(|e| InvalidUrl::new(url, WHAT, &e.to_string()))?;
+        let http = Http::new(|client| client).map_err(|e| InvalidUrl::new(url, WHAT, &e.to_string()))?;
         let mut authorization =
             HeaderValue::from_str(&format!("Bearer {}", key.expose())).expect("an access key is printable ASCII");
         authorization.set_sensitive(true);
@@ -133,14 +133,14 @@ impl Relay {
         let request = self.authorized(request);
         let (request, pulse) = match body {
             Some(body) => {
-                let pulse = Pulse::new(STALL);
+                let pulse = self.http.pulse(STALL);
                 let upload = Upload::new(body, pulse.clone(), answer_within);
                 let request = request
                     .header(CONTENT_TYPE, HeaderValue::from_static(MEDIA_TYPE))
                     .body(reqwest::Body::wrap(upload));
                 (request, pulse)
             }
-            None => (request, Pulse::new(answer_within)),
+            None => (request, self.http.pulse(answer_within)),
         };
         let talk = async {
             let mut response = request.send().await.map_err(|e| self.unreachable(e))?;
@@ -208,12 +208,12 @@ impl Transport for Relay {
     }
 
     async fn limits(&self) -> Result<Limits, TransportError> {
-        let request = self.http.get(self.url(&format!("{}/limits", efema_proto::API_PREFIX)));
+        let request = self.http.request(Method::GET, self.url(&format!("{}/limits", efema_proto::API_PREFIX)));
         self.exchange(request, None, STALL).await
     }
 
     async fn append(&self, stream: &StreamName, batch: &Batch) -> Result<Written, TransportError> {
-        let request = self.http.post(self.entries(stream));
+        let request = self.http.request(Method::POST, self.entries(stream));
         self.exchange(request, Some(wire::encode(batch)), STALL).await
     }
 
@@ -223,7 +223,7 @@ impl Transport for Relay {
         if let Some(cursor) = after {
             url.push_str(&format!("&after={cursor}"));
         }
-        self.exchange(self.http.get(url), None, STALL).await
+        self.exchange(self.http.request(Method::GET, url), None, STALL).await
     }
 
     async fn wait(&self, watches: &[Watch], timeout: Duration) -> Result<Heads, TransportError> {
@@ -233,7 +233,7 @@ impl Transport for Relay {
         }
         // The relay holds the answer until the stream moves or the time runs
         // out: silence that long is the request working, not a stall.
-        self.exchange(self.http.get(url), None, timeout + STALL).await
+        self.exchange(self.http.request(Method::GET, url), None, timeout + STALL).await
     }
 }
 
@@ -249,10 +249,82 @@ fn on_this_machine(url: &Url) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::time::Instant;
+
+    use lacodda_tear::Tear;
+
     use super::*;
+    use crate::sleep::Clock;
 
     fn key() -> AccessKey {
         format!("efema_{}", "0".repeat(64)).parse().unwrap()
+    }
+
+    /// A real relay, reached through a proxy that can hold its bytes, from a
+    /// device whose clock is `clock`. The directory is the relay's.
+    async fn asleep_on(clock: Clock) -> (Relay, Tear, tempfile::TempDir) {
+        let dir = tempfile::tempdir().unwrap();
+        let store = efema_server::store::Store::open(dir.path()).unwrap();
+        let key = store.add_key(&"test".parse().unwrap(), efema_server::Access::Write, "").unwrap();
+        let relay = efema_server::Relay::open(dir.path(), efema_server::Config::default()).unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let tear = Tear::start(listener.local_addr().unwrap()).await.unwrap();
+        tokio::spawn(relay.serve(listener, std::future::pending()));
+        let mut client = Relay::new(&format!("http://{}", tear.addr()), key).unwrap();
+        client.http = Http::on(clock, |client| client).unwrap();
+        (client, tear, dir)
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_connection_from_before_a_sleep_is_not_used_again() {
+        static ASLEEP: AtomicU64 = AtomicU64::new(0);
+        let clock = Clock::that_slept(|| Duration::from_secs(ASLEEP.load(Ordering::SeqCst)));
+        let (relay, tear, _dir) = asleep_on(clock).await;
+        let again = relay.clone();
+        relay.limits().await.unwrap();
+        again.limits().await.unwrap();
+        assert_eq!(tear.connections(), 1, "a connection is kept while the device is awake");
+
+        ASLEEP.store(20, Ordering::SeqCst);
+        relay.limits().await.unwrap();
+        assert_eq!(tear.connections(), 2, "the connection the device slept on was used");
+        again.limits().await.unwrap();
+        assert_eq!(tear.connections(), 2, "the new one is not kept, or not shared");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_request_the_device_slept_on_is_given_up_on_as_it_wakes() {
+        static ASLEEP: AtomicU64 = AtomicU64::new(0);
+        let clock = Clock::that_slept(|| Duration::from_secs(ASLEEP.load(Ordering::SeqCst)));
+        let (relay, tear, _dir) = asleep_on(clock).await;
+        tear.stall();
+        let asked = tokio::spawn({
+            let relay = relay.clone();
+            async move { relay.limits().await }
+        });
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        let woke = Instant::now();
+        ASLEEP.store(3_600, Ordering::SeqCst);
+        let failed = asked.await.unwrap().unwrap_err();
+        assert!(matches!(failed, TransportError::Stalled { .. }), "{failed:?}");
+        assert!(woke.elapsed() < STALL / 3, "given up on {:?} after waking", woke.elapsed());
+
+        tear.flow();
+        relay.limits().await.expect("the next request goes through");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_answer_that_waited_out_the_sleep_is_taken() {
+        static ASLEEP: AtomicU64 = AtomicU64::new(0);
+        let clock = Clock::that_slept(|| Duration::from_secs(ASLEEP.load(Ordering::SeqCst)));
+        let (relay, tear, _dir) = asleep_on(clock).await;
+        tear.stall();
+        let asked = tokio::spawn(async move { relay.limits().await });
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        ASLEEP.store(3_600, Ordering::SeqCst);
+        tear.flow();
+        asked.await.unwrap().expect("the answer was there as the device woke");
     }
 
     #[test]

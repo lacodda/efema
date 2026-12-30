@@ -25,7 +25,7 @@ use efema_proto::wire::{Batch, Heads, Limits, Page, ProblemCode, Watch, Written}
 use efema_proto::{Cursor, StreamName};
 use reqwest::{Method, StatusCode, Url};
 
-use crate::http;
+use crate::http::Http;
 use crate::relay::{InvalidUrl, address};
 use crate::store::layout::{self, Summary};
 use crate::store::{self, Answer, Created, Glance, Object, Store, Streams, problem, xml};
@@ -95,7 +95,7 @@ pub(crate) struct Share {
     base: String,
     user: String,
     password: String,
-    http: reqwest::Client,
+    http: Http,
 }
 
 /// How making a collection went.
@@ -124,11 +124,9 @@ impl WebDav {
         if user.is_empty() || user.contains(':') || user.chars().any(char::is_control) {
             return Err(InvalidUrl::new(url, WHAT, "the user is a name without ':' in it"));
         }
-        let http = http::client()
-            // The login goes with every request: an answer that sends one
-            // elsewhere is not followed there.
-            .redirect(reqwest::redirect::Policy::none())
-            .build()
+        // The login goes with every request: an answer that sends one
+        // elsewhere is not followed there.
+        let http = Http::new(|client| client.redirect(reqwest::redirect::Policy::none()))
             .map_err(|e| InvalidUrl::new(url, WHAT, &e.to_string()))?;
         Ok(Self(Arc::new(Streams::new(Share {
             base: parsed.as_str().trim_end_matches('/').to_string(),
@@ -225,7 +223,7 @@ impl Share {
             for (name, value) in headers {
                 request = request.header(*name, *value);
             }
-            let answer = store::exchange(request, body.clone(), &self.base()).await?;
+            let answer = store::exchange(&self.http, request, body.clone(), &self.base()).await?;
             if answer.status != StatusCode::LOCKED || attempt == LOCKED_TRIES {
                 return Ok(answer);
             }

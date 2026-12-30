@@ -25,7 +25,8 @@ use tokio::sync::OnceCell;
 use tokio::time::Instant;
 
 use crate::Part;
-use crate::stall::{Pulse, STALL, Upload};
+use crate::http::Http;
+use crate::stall::{STALL, Upload};
 use crate::transport::TransportError;
 use layout::{Record, Stored, Summary};
 
@@ -130,17 +131,23 @@ impl Answer {
     }
 }
 
-/// Sends `request` - with `body`, handed over a piece at a time - and reads
+/// Sends `request`, made by `http` - with `body`, handed over a piece at a
+/// time - and reads
 /// the answer whole, giving up once nothing has moved on the connection for
 /// [`STALL`]. `at` names the store in the errors.
-pub(crate) async fn exchange(request: RequestBuilder, body: Option<Bytes>, at: &str) -> Result<Answer, TransportError> {
+pub(crate) async fn exchange(
+    http: &Http,
+    request: RequestBuilder,
+    body: Option<Bytes>,
+    at: &str,
+) -> Result<Answer, TransportError> {
     let (request, pulse) = match body {
         Some(body) => {
-            let pulse = Pulse::new(STALL);
+            let pulse = http.pulse(STALL);
             let upload = Upload::new(body, pulse.clone(), STALL);
             (request.body(reqwest::Body::wrap(upload)), pulse)
         }
-        None => (request, Pulse::new(STALL)),
+        None => (request, http.pulse(STALL)),
     };
     let unreachable = |source: reqwest::Error| TransportError::Unreachable {
         at: at.to_string(),

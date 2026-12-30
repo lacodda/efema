@@ -291,4 +291,4 @@ request, before or partway down an answer, or all at once - and the relay
 then asked around it what it holds. What no test here shows: that an
 acknowledged write survives a power cut (SQLite's `synchronous=FULL` is set,
 on the relay and in the device's state; showing it takes pulling a plug), and
-a real mobile network - that is a criterion of 1.0, not a test.
+a real mobile network - the phones here are an emulator and a simulator.

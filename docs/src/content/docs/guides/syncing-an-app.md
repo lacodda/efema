@@ -179,6 +179,10 @@ treats all three the same way, and none of them loses or doubles a change.
   30 seconds to begin - plus the time the end of the request may still spend
   in buffers on its way up, on a network as slow as 64 kbit/s; a wait has its
   own time on top.
+- **Sleep counts.** A laptop's lid or a phone in a pocket stops the clock
+  programs go by, not the network's. The time asleep is part of the silence, so
+  a request that slept past its half minute is given up on as the device
+  wakes; and a connection from before a sleep is never used for the next one.
 
 So the app's part is to send again, at a moment of its choosing:
 

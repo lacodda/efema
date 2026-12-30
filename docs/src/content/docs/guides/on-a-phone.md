@@ -12,7 +12,8 @@ happens to a sync when the person puts the phone away.
 
 ## What is checked
 
-Every change to efema is built and run for phones:
+Every release of efema is built and run for phones, and so is every change
+before it on the Android side:
 
 | Target | What runs |
 | --- | --- |
@@ -228,20 +229,29 @@ well.
 network constraint, a `BGAppRefreshTask` - `send`, then `pull`, apply and
 `ack`. Both end by themselves when there is nothing left.
 
-**As it comes back**, make a new `Relay` - or `Bucket`, or `WebDav` - and open
-the streams through it again. The connections of the old one slept along with
-the phone: the network may have dropped them without a word, and a request on
-such a connection is given up on only after `efema::STALL`, half a minute of
-silence. A new one connects at once. The state stays as it is, and with
-`Secret::Key` opening a stream takes no network and no time.
+**As it comes back**, `send` and `pull` through the client the app already
+has. Nothing is to be made again for having slept: efema reads from the
+system how long the device was asleep, and
+
+- a connection from before the sleep is not used again - the network may have
+  dropped it without a word - so the first request connects anew;
+- a request that was under way as the phone went to sleep is given up on
+  within seconds of its waking, if nothing has moved on it for `efema::STALL`,
+  the sleep counted. What it was sending waits in the state.
 
 ```rust
 // On return to the foreground.
-let relay = Relay::new("https://sync.example.com", key.clone())?;
-let notes = Client::open(relay, &state, "notes".parse()?, Epoch(1), Secret::Key(stream_key)).await?;
 notes.send().await?;
 // pull, apply, ack - and wait again.
 ```
+
+What is left to the app is to notice that it is back, and to try once more
+when that first `send` finds the network not up yet: a phone that has just
+woken may take a few seconds to join one, and efema does not try again on its
+own.
+
+An app the system ended while it was away starts as it always does: with
+`Secret::Key`, opening a stream takes no network and no time.
 
 When the network changes under an app that stays in front - from Wi-Fi to
 mobile - the request under way fails or falls silent, and the next one
