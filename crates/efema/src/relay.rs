@@ -262,7 +262,10 @@ mod tests {
     }
 
     /// A real relay, reached through a proxy that can hold its bytes, from a
-    /// device whose clock is `clock`. The directory is the relay's.
+    /// device whose clock is `clock`. The directory is the relay's. Not on a
+    /// phone: a relay locks its directory, which the oldest Android efema
+    /// runs on has no call for - and what is Android's own in a sleep, its
+    /// clocks, `sleep.rs` reads there.
     async fn asleep_on(clock: Clock) -> (Relay, Tear, tempfile::TempDir) {
         let dir = tempfile::tempdir().unwrap();
         let store = efema_server::store::Store::open(dir.path()).unwrap();
@@ -276,23 +279,41 @@ mod tests {
         (client, tear, dir)
     }
 
+    /// Asks until a request goes over a connection opened before it: one
+    /// answered is back among the kept ones a moment after its answer.
+    async fn settled(relay: &Relay, tear: &Tear) -> usize {
+        for _ in 0..50 {
+            let before = tear.connections();
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            relay.limits().await.unwrap();
+            if before > 0 && tear.connections() == before {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+                return before;
+            }
+        }
+        panic!("no connection is kept: {} for 50 requests", tear.connections());
+    }
+
+    #[cfg_attr(target_os = "android", ignore = "no relay runs on a phone")]
     #[tokio::test(flavor = "multi_thread")]
     async fn a_connection_from_before_a_sleep_is_not_used_again() {
         static ASLEEP: AtomicU64 = AtomicU64::new(0);
         let clock = Clock::that_slept(|| Duration::from_secs(ASLEEP.load(Ordering::SeqCst)));
         let (relay, tear, _dir) = asleep_on(clock).await;
         let again = relay.clone();
-        relay.limits().await.unwrap();
+        let awake = settled(&relay, &tear).await;
         again.limits().await.unwrap();
-        assert_eq!(tear.connections(), 1, "a connection is kept while the device is awake");
+        assert_eq!(tear.connections(), awake, "a connection is not shared while the device is awake");
 
         ASLEEP.store(20, Ordering::SeqCst);
         relay.limits().await.unwrap();
-        assert_eq!(tear.connections(), 2, "the connection the device slept on was used");
+        assert_eq!(tear.connections(), awake + 1, "the connection the device slept on was used");
+        let woken = settled(&relay, &tear).await;
         again.limits().await.unwrap();
-        assert_eq!(tear.connections(), 2, "the new one is not kept, or not shared");
+        assert_eq!(tear.connections(), woken, "the new one is not kept, or not shared");
     }
 
+    #[cfg_attr(target_os = "android", ignore = "no relay runs on a phone")]
     #[tokio::test(flavor = "multi_thread")]
     async fn a_request_the_device_slept_on_is_given_up_on_as_it_wakes() {
         static ASLEEP: AtomicU64 = AtomicU64::new(0);
@@ -314,6 +335,7 @@ mod tests {
         relay.limits().await.expect("the next request goes through");
     }
 
+    #[cfg_attr(target_os = "android", ignore = "no relay runs on a phone")]
     #[tokio::test(flavor = "multi_thread")]
     async fn an_answer_that_waited_out_the_sleep_is_taken() {
         static ASLEEP: AtomicU64 = AtomicU64::new(0);
