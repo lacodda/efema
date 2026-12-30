@@ -2,8 +2,8 @@
 //!
 //! The relay tests check the protocol in-process; these check the seams a
 //! process adds: the address it prints, the lock on its directory, what
-//! survives a kill, what the listings show, keys handed out and revoked from
-//! another process while the relay runs, the limits it will not start with,
+//! survives a kill, what the listings show, keys handed out and revoked and a
+//! stream removed from another process while the relay runs, the limits it will not start with,
 //! and plain HTTP from another machine.
 
 mod common;
@@ -357,6 +357,45 @@ async fn keys_are_handed_out_listed_and_revoked_while_the_relay_runs() {
     assert!(!bad.status.success(), "{bad:?}");
     let bad = run(&["keys", "add", "test", "admin"], dir.path());
     assert!(!bad.status.success(), "{bad:?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stream_is_removed_while_the_relay_runs_and_only_when_asked_twice() {
+    let dir = tempfile::tempdir().unwrap();
+    let served = serve(dir.path());
+    let gone = write(&served, "old", &[b"a secret", b"another"]).await;
+    write(&served, "notes", &[b"kept"]).await;
+
+    // Said first, and nothing done.
+    let asked = run(&["streams", "remove", "test/old"], dir.path());
+    let said = String::from_utf8_lossy(&asked.stderr);
+    assert!(!asked.status.success(), "{asked:?}");
+    assert!(said.contains("nothing is removed yet") && said.contains("--yes"), "{said}");
+    assert!(said.contains("test/old") && said.contains("2 entries, 15 B"), "{said}");
+    assert_eq!(read(&served, "old").await.head, 2);
+
+    let removed = run(&["streams", "remove", "test/old", "--yes"], dir.path());
+    assert!(removed.status.success(), "{removed:?}");
+    let said = String::from_utf8_lossy(&removed.stdout);
+    assert!(said.contains("Removed test/old") && said.contains(&gone.stream.to_string()[..8]), "{said}");
+
+    // Gone for the relay that runs, its neighbour as it was.
+    let refused = try_read(&served.base, &served.key, "old").await.unwrap_err();
+    assert_eq!((refused.status, refused.problem.code), (StatusCode::NOT_FOUND, ProblemCode::StreamNotFound));
+    assert_eq!(read(&served, "notes").await.entries[0].data, b"kept");
+    let listing = String::from_utf8(run(&["streams"], dir.path()).stdout).unwrap();
+    assert!(listing.contains("test/notes") && !listing.contains("test/old"), "{listing}");
+    assert_ne!(write(&served, "old", &[b"anew"]).await.stream, gone.stream);
+
+    // A stream that is not there, and a name without its space.
+    let missing = run(&["streams", "remove", "test/other", "--yes"], dir.path());
+    assert!(String::from_utf8_lossy(&missing.stderr).contains("there is no stream test/other"), "{missing:?}");
+    let bare = run(&["streams", "remove", "old", "--yes"], dir.path());
+    assert!(String::from_utf8_lossy(&bare.stderr).contains("with its space"), "{bare:?}");
+    // Asking a directory with no relay makes none.
+    let empty = tempfile::tempdir().unwrap();
+    assert!(!run(&["streams", "remove", "test/old", "--yes"], empty.path()).status.success());
+    assert_eq!(std::fs::read_dir(empty.path()).unwrap().count(), 0);
 }
 
 /// This machine's address on its network - not loopback: where a device on

@@ -515,6 +515,37 @@ async fn a_wait_with_a_cursor_from_a_gone_stream_wakes_at_once() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_wait_on_a_stream_the_operator_removed_says_so_at_once() {
+    let relay = TestRelay::start().await;
+    let written = relay.write("s", 1, &[b"a"]).await.unwrap();
+    let cursor = relay.read("s", None, None).await.unwrap().cursor();
+    let watch = Watch { stream: "s".parse().unwrap(), cursor };
+    // The relay has the head of this stream in memory from here on.
+    assert!(relay.wait(std::slice::from_ref(&watch), 0).await.unwrap().heads.is_empty());
+
+    // Removed by another process, as the command does it: the running relay
+    // is told nothing.
+    let store = efema_server::store::Store::open(relay.dir.path()).unwrap();
+    assert!(store.remove(&common::SPACE.parse().unwrap(), &"s".parse().unwrap(), written.stream).unwrap());
+
+    let start = Instant::now();
+    let heads = relay.wait(std::slice::from_ref(&watch), 30).await.unwrap().heads;
+    assert!(start.elapsed() < Duration::from_secs(10), "slept on a stream that is gone: {:?}", start.elapsed());
+    assert_eq!((heads.len(), heads[0].id, heads[0].head), (1, None, 0));
+    let refused = relay.read("s", None, None).await.unwrap_err();
+    assert_eq!((refused.status, refused.problem.code), (StatusCode::NOT_FOUND, ProblemCode::StreamNotFound));
+
+    // A device that waits for the name to have anything hears its first
+    // entry, whichever stream had the name before.
+    let anyone = Watch { stream: "s".parse().unwrap(), cursor: None };
+    assert!(relay.wait(std::slice::from_ref(&anyone), 0).await.unwrap().heads.is_empty());
+    let anew = relay.write("s", 1, &[b"b"]).await.unwrap();
+    let heads = relay.wait(&[anyone], 30).await.unwrap().heads;
+    assert_eq!((heads[0].id, heads[0].head), (Some(anew.stream), 1));
+    assert_ne!(anew.stream, written.stream);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn waits_are_refused_when_malformed() {
     let relay = TestRelay::start().await;
     for query in

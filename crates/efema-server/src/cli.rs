@@ -2,6 +2,7 @@ use std::net::SocketAddr;
 use std::path::PathBuf;
 
 use clap::{Args, Parser, Subcommand};
+use efema_proto::StreamName;
 use efema_server::{Access, Network, SpaceName, limits};
 
 /// The efema relay: keeps sealed batches in order, by cursor, for the devices
@@ -18,7 +19,7 @@ pub enum Command {
     /// Serve the relay over HTTP until stopped
     Serve(ServeArgs),
     /// List the streams a relay keeps, or the entries of one - positions,
-    /// epochs and sizes, never contents
+    /// epochs and sizes, never contents - and remove a stream
     Streams(StreamsArgs),
     /// List, hand out and revoke the access keys that open the relay's spaces
     Keys(KeysArgs),
@@ -61,14 +62,59 @@ pub struct ServeArgs {
 }
 
 #[derive(Args)]
+#[command(args_conflicts_with_subcommands = true)]
 pub struct StreamsArgs {
+    #[command(subcommand)]
+    pub action: Option<StreamsAction>,
+
     /// Show the entries of this stream, as `<space>/<name>`, instead of the
     /// list of streams
     #[arg(value_name = "SPACE/NAME")]
-    pub stream: Option<String>,
+    pub stream: Option<StreamPath>,
 
     #[command(flatten)]
     pub data: DataArgs,
+}
+
+#[derive(Subcommand)]
+pub enum StreamsAction {
+    /// Remove a stream for good, with everything written to it, on a running
+    /// relay too. Its space gets the room back, and its name is free. Says
+    /// what would go, and removes it only with --yes
+    Remove {
+        /// The stream to remove, as the list shows it
+        #[arg(value_name = "SPACE/NAME")]
+        stream: StreamPath,
+        /// Remove it, instead of saying what would go
+        #[arg(long)]
+        yes: bool,
+
+        #[command(flatten)]
+        data: DataArgs,
+    },
+}
+
+/// A stream as the list shows it: `<space>/<name>`.
+#[derive(Clone)]
+pub struct StreamPath {
+    pub space: SpaceName,
+    pub name: StreamName,
+}
+
+impl std::str::FromStr for StreamPath {
+    type Err = String;
+
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        let (space, name) =
+            text.split_once('/').ok_or("name the stream with its space: `<space>/<name>`, as the list shows it")?;
+        Ok(Self { space: space.parse().map_err(|e| format!("{e}"))?, name: name.parse().map_err(|e| format!("{e}"))? })
+    }
+}
+
+impl std::fmt::Display for StreamPath {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}/{}", self.space, self.name)
+    }
 }
 
 #[derive(Args)]

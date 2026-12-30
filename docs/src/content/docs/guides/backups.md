@@ -48,3 +48,6 @@ To discard a relay entirely, stop it and delete its data directory. Every
 stream written afterwards gets a new identity, and devices holding cursors from
 before are told `stream_replaced` rather than reading positions that mean
 something else now.
+
+To discard one stream and keep the rest,
+[remove it](/efema/guides/removing-a-stream/).

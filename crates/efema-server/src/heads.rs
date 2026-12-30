@@ -27,7 +27,8 @@ impl Heads {
     /// Records that `name` is now stream `id` with its last entry at `head`.
     ///
     /// Called by the writer after each commit, in commit order. The value only
-    /// moves forward: a stale publication cannot pull a head back.
+    /// moves forward while the stream is the same: a stale publication cannot
+    /// pull a head back.
     pub fn publish(&self, name: &Address, id: StreamId, head: u64) {
         let state = StreamState { id: Some(id), head };
         let mut streams = self.lock();
@@ -47,24 +48,32 @@ impl Heads {
         }
     }
 
-    /// A receiver for `name`, starting from `load()` if nobody has asked about
-    /// the stream before.
+    /// A receiver for `name`, brought up to `load()`.
+    ///
+    /// The channel hears of every write, and of nothing else: a stream the
+    /// operator removed from another process is still there as far as it
+    /// knows, and a waiter would sleep on a head that is gone. So each wait
+    /// begins from the database.
     ///
     /// `load` reads the database while the map is held, which is what makes
     /// this race-free: a writer that commits meanwhile cannot publish until the
     /// map is released, and then it finds this receiver's channel and moves it
     /// forward. Without the lock a commit could land between the read and the
-    /// insert, and the waiter would sleep through it.
+    /// insert, and the waiter would sleep through it. It also makes what
+    /// `load` returns at least as new as the channel: whatever was published
+    /// was committed before.
     pub fn subscribe<E>(
         &self,
         name: &Address,
         load: impl FnOnce() -> Result<StreamState, E>,
     ) -> Result<watch::Receiver<StreamState>, E> {
         let mut streams = self.lock();
+        let state = load()?;
         if let Some(sender) = streams.get(name) {
+            sender.send_if_modified(|current| std::mem::replace(current, state) != state);
             return Ok(sender.subscribe());
         }
-        let sender = watch::Sender::new(load()?);
+        let sender = watch::Sender::new(state);
         let receiver = sender.subscribe();
         streams.insert(name.clone(), sender);
         Ok(receiver)
@@ -90,7 +99,7 @@ mod tests {
         let heads = Heads::default();
         let id = StreamId::from_bytes([1; 16]);
         heads.publish(&name(), id, 5);
-        let rx = heads.subscribe::<()>(&name(), || unreachable!("the channel exists")).unwrap();
+        let rx = heads.subscribe::<()>(&name(), || Ok(StreamState { id: Some(id), head: 5 })).unwrap();
         heads.publish(&name(), id, 3);
         assert_eq!(rx.borrow().head, 5);
         heads.publish(&name(), id, 7);
@@ -104,6 +113,19 @@ mod tests {
         assert_eq!(*rx.borrow(), StreamState::default());
         heads.publish(&name(), StreamId::from_bytes([2; 16]), 1);
         assert!(rx.has_changed().unwrap());
+    }
+
+    #[test]
+    fn a_wait_begins_from_what_the_database_holds() {
+        let heads = Heads::default();
+        let id = StreamId::from_bytes([1; 16]);
+        heads.publish(&name(), id, 5);
+        let mut asleep = heads.subscribe::<()>(&name(), || Ok(StreamState { id: Some(id), head: 5 })).unwrap();
+        asleep.mark_unchanged();
+        // Removed by another process: nobody published anything.
+        let rx = heads.subscribe::<()>(&name(), || Ok(StreamState::default())).unwrap();
+        assert_eq!(*rx.borrow(), StreamState::default());
+        assert!(asleep.has_changed().unwrap(), "whoever slept on the stream sleeps on");
     }
 
     #[test]

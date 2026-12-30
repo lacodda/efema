@@ -12,7 +12,8 @@
 //! - an entry is inserted only at the position right after the head, so a
 //!   stream has no gaps and no position twice;
 //! - an entry's epoch is never below the stream's;
-//! - an entry, once written, cannot be changed or deleted;
+//! - an entry, once written, cannot be changed, nor deleted while its stream
+//!   is there: a stream goes whole, by its operator's word, or not at all;
 //! - a batch is recorded once per stream, ending at the head it moved, after
 //!   every batch before it - and, once recorded, stays as it is;
 //! - a stream belongs to one space, and its name is its own within it.
@@ -41,7 +42,7 @@ pub const DATABASE_FILE: &str = "relay.sqlite3";
 pub const DEFAULT_SPACE: &str = "default";
 
 /// The schema version this build writes and reads (`PRAGMA user_version`).
-const SCHEMA_VERSION: i64 = 4;
+const SCHEMA_VERSION: i64 = 5;
 
 /// Migrations, in order: index `i` takes the database from version `i` to
 /// `i + 1`. An applied migration is never edited - a change is a new one.
@@ -295,6 +296,34 @@ END;
 -- The batches of a stream by where they end: a page says which of its
 -- entries end one, and the trigger above finds the last.
 CREATE INDEX batches_by_end ON batches (stream, last);
+"#,
+    r#"
+-- A stream is removed whole or not at all: deleting its row takes its entries
+-- and batches with it, in the same statement, and nothing else deletes one.
+-- While the stream is there, its entries are as permanent as they were.
+DROP TRIGGER entries_are_permanent;
+DROP TRIGGER batches_are_permanent;
+
+CREATE TRIGGER entries_are_permanent
+BEFORE DELETE ON entries
+WHEN EXISTS (SELECT 1 FROM streams WHERE key = OLD.stream)
+BEGIN
+    SELECT RAISE(ABORT, 'an entry cannot be deleted while its stream is there');
+END;
+
+CREATE TRIGGER batches_are_permanent
+BEFORE DELETE ON batches
+WHEN EXISTS (SELECT 1 FROM streams WHERE key = OLD.stream)
+BEGIN
+    SELECT RAISE(ABORT, 'a batch cannot be deleted while its stream is there');
+END;
+
+CREATE TRIGGER streams_go_whole
+AFTER DELETE ON streams
+BEGIN
+    DELETE FROM batches WHERE stream = OLD.key;
+    DELETE FROM entries WHERE stream = OLD.key;
+END;
 "#,
 ];
 
@@ -727,6 +756,29 @@ impl Store {
             })
         })?;
         rows.collect()
+    }
+
+    /// The stream `name` of the space named `space`, as the listing shows it;
+    /// `None` if there is no such stream.
+    pub fn stream(&self, space: &SpaceName, name: &StreamName) -> Result<Option<StreamSummary>, rusqlite::Error> {
+        Ok(self.streams()?.into_iter().find(|s| s.space == space.as_str() && s.name == name.as_str()))
+    }
+
+    /// Removes the stream `name` of the space named `space`, if it is still
+    /// the one with identity `id`: its entries, its batches and its name, in
+    /// one transaction, on a relay that is running too. Whether it was there.
+    ///
+    /// The name is free afterwards. Whoever writes to it first makes a new
+    /// stream with an identity of its own, so a cursor or a batch from before
+    /// is refused rather than taken for one of the new stream's.
+    pub fn remove(&self, space: &SpaceName, name: &StreamName, id: StreamId) -> Result<bool, rusqlite::Error> {
+        let conn = lock(&self.writer);
+        let removed = conn.execute(
+            "DELETE FROM streams
+             WHERE name = ?2 AND id = ?3 AND space = (SELECT key FROM spaces WHERE name = ?1)",
+            params![space.as_str(), name.as_str(), id.as_bytes()],
+        )?;
+        Ok(removed > 0)
     }
 
     /// The entries of `name` in the space named `space` without their data,
@@ -1301,6 +1353,63 @@ mod tests {
         assert!(error.to_string().contains("cannot be deleted"), "{error}");
     }
 
+    /// How many rows `table` holds.
+    fn count(store: &Store, table: &str) -> i64 {
+        lock(&store.writer).query_row(&format!("SELECT count(*) FROM {table}"), [], |row| row.get(0)).unwrap()
+    }
+
+    #[test]
+    fn a_stream_is_removed_whole_and_alone() {
+        let (_dir, store) = store();
+        let a = in_space(&store, "a");
+        let b = in_space(&store, "b");
+        let gone = append(&store, a, "s", &batch(1, vec![b"one".to_vec(), b"two".to_vec()], None)).unwrap();
+        append(&store, a, "s", &batch(1, vec![b"three".to_vec()], None)).unwrap();
+        append(&store, a, "t", &batch(1, vec![b"kept".to_vec()], None)).unwrap();
+        append(&store, b, "s", &batch(1, vec![b"kept too".to_vec()], None)).unwrap();
+
+        // Named by another identity, in a space or by a name that is not
+        // there: nothing goes.
+        let other = StreamId::from_bytes([1; 16]);
+        assert!(!store.remove(&space("a"), &name("s"), other).unwrap());
+        assert!(!store.remove(&space("c"), &name("s"), gone.stream).unwrap());
+        assert!(!store.remove(&space("a"), &name("u"), gone.stream).unwrap());
+        assert_eq!((count(&store, "streams"), count(&store, "entries")), (3, 5));
+
+        assert!(store.remove(&space("a"), &name("s"), gone.stream).unwrap());
+        assert!(!store.remove(&space("a"), &name("s"), gone.stream).unwrap(), "removed twice");
+        assert_eq!((count(&store, "streams"), count(&store, "entries"), count(&store, "batches")), (2, 2, 2));
+        assert_eq!(store.used(a).unwrap(), 4, "what the stream held still counts against the quota");
+        assert_eq!(store.read(a, &name("t"), None, ALL).unwrap().entries[0].data, b"kept");
+        assert_eq!(store.read(b, &name("s"), None, ALL).unwrap().entries[0].data, b"kept too");
+        assert!(matches!(store.read(a, &name("s"), None, ALL), Err(ReadError::NotFound(_))));
+    }
+
+    #[test]
+    fn a_removed_stream_does_not_come_back_as_itself() {
+        let (_dir, store) = store();
+        let s = in_space(&store, "a");
+        let first = batch(1, vec![b"one".to_vec()], None);
+        let gone = append(&store, s, "s", &first).unwrap();
+        let cursor = store.read(s, &name("s"), None, ALL).unwrap().cursor().unwrap();
+        store.remove(&space("a"), &name("s"), gone.stream).unwrap();
+
+        // A device that knew the stream writes nothing, and makes none.
+        let waiting = batch(1, vec![b"two".to_vec()], Some(gone.stream));
+        let refused = append(&store, s, "s", &waiting);
+        assert!(matches!(refused, Err(AppendError::NotFound { .. })), "{refused:?}");
+        assert_eq!(count(&store, "streams"), 0);
+
+        // The very same batch makes a new stream: it is not a repeat of the
+        // one that went, and nothing from before fits it.
+        let new = append(&store, s, "s", &first).unwrap();
+        assert!(!new.repeated && new.stream != gone.stream, "{new:?}");
+        let refused = append(&store, s, "s", &waiting);
+        assert!(matches!(refused, Err(AppendError::Replaced { .. })), "{refused:?}");
+        let refused = store.read(s, &name("s"), Some(&cursor), ALL);
+        assert!(matches!(refused, Err(ReadError::Replaced { .. })), "{refused:?}");
+    }
+
     #[test]
     fn a_key_opens_its_space_until_it_is_revoked() {
         let (_dir, store) = store();
@@ -1485,9 +1594,9 @@ mod tests {
         assert_eq!(ends(&page), [(1, true), (2, true), (3, false), (4, true)]);
     }
 
-    /// A database as the release before this one left it: schema 2, with a
+    /// A database as a release from before spaces left it: schema 2, with a
     /// stream and the batch that wrote it.
-    fn release_before(dir: &Path, with_a_stream: bool) -> StreamId {
+    fn before_spaces(dir: &Path, with_a_stream: bool) -> StreamId {
         let id = StreamId::from_bytes([5; 16]);
         let link = chain::link(&chain::genesis(&id), 1, Epoch(1), b"old");
         let mut conn = Connection::open(dir.join(DATABASE_FILE)).unwrap();
@@ -1516,9 +1625,9 @@ mod tests {
     }
 
     #[test]
-    fn a_relay_of_the_previous_release_is_carried_into_the_default_space() {
+    fn a_relay_from_before_spaces_is_carried_into_the_default_space() {
         let dir = tempfile::tempdir().unwrap();
-        let id = release_before(dir.path(), true);
+        let id = before_spaces(dir.path(), true);
         let store = Store::open(dir.path()).unwrap();
         let listed = store.streams().unwrap();
         assert_eq!((listed[0].space.as_str(), listed[0].name.as_str(), listed[0].id), (DEFAULT_SPACE, "s", id));
@@ -1544,12 +1653,16 @@ mod tests {
         assert!(error.to_string().contains("right after the head"), "{error}");
         let enforced: i64 = conn.pragma_query_value(None, "foreign_keys", |row| row.get(0)).unwrap();
         assert_eq!(enforced, 1, "foreign keys stayed off after the migration");
+        drop(conn);
+        // And what was written before is removed as what was written since.
+        assert!(store.remove(&space(DEFAULT_SPACE), &name("s"), id).unwrap());
+        assert_eq!((count(&store, "entries"), count(&store, "batches")), (1, 1), "the copy went with it");
     }
 
     #[test]
-    fn an_empty_relay_of_the_previous_release_gets_no_default_space() {
+    fn an_empty_relay_from_before_spaces_gets_no_default_space() {
         let dir = tempfile::tempdir().unwrap();
-        release_before(dir.path(), false);
+        before_spaces(dir.path(), false);
         let store = Store::open(dir.path()).unwrap();
         assert!(store.spaces().unwrap().is_empty());
     }

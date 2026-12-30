@@ -422,6 +422,41 @@ async fn a_relay_that_lost_its_data_is_not_written_into() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_stream_the_operator_removed_is_named_and_can_be_joined_anew() {
+    let relay = TestRelay::start().await;
+    let device = Device::new();
+    let client = device.open(relay.transport(), "notes", 2).await;
+    client.push([b"before".as_slice(), b"and more"]).await.unwrap();
+    drain(&client).await;
+
+    let store = efema_server::store::Store::open(relay.dir.path()).unwrap();
+    let space = "test".parse().unwrap();
+    let found = store.stream(&space, &name("notes")).unwrap().unwrap();
+    assert!(store.remove(&space, &name("notes"), found.id).unwrap());
+
+    // The device has read it all, and hears nothing unless it asks: what it
+    // pushes waits, and names what happened.
+    assert!(matches!(client.pull().await, Err(Error::StreamGone { .. })));
+    assert!(matches!(unsent(client.push([b"after"]).await), (1, Error::StreamGone { .. })));
+
+    // The name is free, for an app of any version: the epoch of the stream
+    // that went does not hold it back.
+    let other = Device::new();
+    let anew = other.open(relay.transport(), "notes", 1).await;
+    anew.push([b"anew"]).await.unwrap();
+
+    // What waits was sealed for the stream that went. It does not get in.
+    assert!(matches!(unsent(client.send().await), (1, Error::StreamReplaced { .. })));
+    assert!(matches!(client.pull().await, Err(Error::StreamReplaced { .. })));
+    assert_eq!(data(&drain(&anew).await), [b"anew".as_slice()]);
+
+    device.state.forget(&name("notes")).unwrap();
+    let client = device.open(relay.transport(), "notes", 2).await;
+    client.push([b"after"]).await.unwrap();
+    assert_eq!(data(&drain(&client).await), [b"anew".as_slice(), b"after"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_relay_restored_from_an_old_backup_is_named() {
     let relay = TestRelay::start().await;
     let device = Device::new();

@@ -22,8 +22,10 @@ name - and a reader holding a cursor from the old one is told so, rather than
 reading position 40 of a stream that has nothing to do with its own
 position 40.
 
-A stream exists from its first batch on. There is no "create" call, and in
-this version no delete.
+A stream exists from its first batch on: there is no "create" call. Nor can a
+device delete one. The relay's operator can, with everything in it
+([Removing a stream](/efema/guides/removing-a-stream/)), and whoever writes to
+the name next begins a new stream.
 
 ## Spaces
 
@@ -57,8 +59,9 @@ And one for every stream: **one order for everyone.** Positions have no gaps
 and no repeats, and every reader reads the same sequence - whatever page size
 it asks for and however many writers raced.
 
-Entries cannot be changed or deleted once written. That is not a policy of the
-code above the database: the database itself refuses it.
+Entries cannot be changed once written, nor deleted one by one: they stay as
+long as their stream does. That is not a policy of the code above the
+database: the database itself refuses it.
 
 ## The hash chain
 

@@ -32,3 +32,4 @@ earlier one says so; the earlier one is marked superseded rather than deleted.
 | [0025](0025-a-bucket-is-checked-against-five-services-with-no-setting-per-service.md) | A bucket is checked against five services, and their differences are taken one way, with no setting per service | Accepted |
 | [0026](0026-on-android-the-device-vouches-for-the-relay.md) | On Android the device vouches for the relay, and the app introduces itself to it first | Accepted |
 | [0027](0027-a-connection-does-not-outlive-sleep.md) | A connection does not outlive sleep, and silence is counted through it | Accepted |
+| [0028](0028-a-stream-is-removed-whole-by-the-operator.md) | A stream is removed whole, by the operator | Accepted |

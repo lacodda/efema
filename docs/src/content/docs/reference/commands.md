@@ -10,7 +10,7 @@ $ efema-server <command> [options]
 | Command | What it does |
 | --- | --- |
 | [`serve`](/efema/reference/serve/) | serve the relay over HTTP until stopped |
-| [`streams`](/efema/reference/streams/) | list the streams a relay keeps, or the entries of one |
+| [`streams`](/efema/reference/streams/) | list the streams a relay keeps, or the entries of one; remove a stream |
 | [`keys`](/efema/reference/keys/) | list, hand out and revoke the access keys that open the relay's spaces |
 
 `efema-server --version` prints the version; `--help` after any command lists

@@ -61,9 +61,8 @@ Changing it does not help: the old lock stays in the stream, which only
 grows, and whoever has a copy of the stream and the old passphrase unlocks the
 key. Start a new stream under a new passphrase, push the app's data into it,
 and `State::forget` the old one on every device. The old stream stays on the
-relay - a relay deletes no stream; to drop it, the operator
-[starts the relay over](/efema/guides/backups/#starting-over) once every
-device has moved.
+relay until the operator [removes it](/efema/guides/removing-a-stream/), once
+every device has moved.
 
 ### An access key is revoked, or replaced
 
