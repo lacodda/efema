@@ -1,11 +1,12 @@
 //! A stream on a WebDAV share, against a real WebDAV server over a real
-//! socket: Apache's `mod_dav` and `rclone serve webdav` in CI, any share on
-//! a developer's machine.
+//! socket: Apache's `mod_dav`, `rclone serve webdav`, Nextcloud and ownCloud
+//! Infinite Scale in CI, any share on a developer's machine.
 //!
 //! The share comes from the environment - `EFEMA_TEST_DAV` (the folder the
 //! tests write under, `http://127.0.0.1:8080/efema-test`),
 //! `EFEMA_TEST_DAV_USER` and `EFEMA_TEST_DAV_PASSWORD`, and a login to the
-//! same folder that only reads it - `EFEMA_TEST_DAV_READER_USER` and
+//! same folder that only reads it - `EFEMA_TEST_DAV_READER`, the folder's
+//! address for that login, `EFEMA_TEST_DAV_READER_USER` and
 //! `EFEMA_TEST_DAV_READER_PASSWORD`, left empty for a server with one login
 //! only, which leaves that one test out. Without a share these tests say
 //! they are skipped and pass; with `EFEMA_TEST_DAV_REQUIRED` set they fail
@@ -33,7 +34,9 @@ struct Settings {
     url: reqwest::Url,
     user: String,
     password: String,
-    reader: Option<(String, String)>,
+    /// The folder's address, the user and the password of a login that only
+    /// reads.
+    reader: Option<(String, String, String)>,
 }
 
 impl Settings {
@@ -53,7 +56,7 @@ impl Settings {
             password: var("EFEMA_TEST_DAV_PASSWORD"),
             reader: Some(var("EFEMA_TEST_DAV_READER_USER"))
                 .filter(|user| !user.is_empty())
-                .map(|user| (user, var("EFEMA_TEST_DAV_READER_PASSWORD"))),
+                .map(|user| (var("EFEMA_TEST_DAV_READER"), user, var("EFEMA_TEST_DAV_READER_PASSWORD"))),
         })
     }
 
@@ -69,11 +72,11 @@ impl Settings {
 
     /// The share, with a login that only reads it, if the server has one.
     fn for_reading(&self) -> Option<WebDav> {
-        let Some((user, password)) = &self.reader else {
+        let Some((url, user, password)) = &self.reader else {
             eprintln!("skipped: EFEMA_TEST_DAV_READER_USER is empty - the server has one login");
             return None;
         };
-        Some(WebDav::new(self.url.as_str(), user, password).unwrap())
+        Some(WebDav::new(url, user, password).unwrap())
     }
 
     /// The share, reached through `proxy` on this machine.
