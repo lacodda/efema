@@ -284,13 +284,24 @@ fn is_an_answer(e: &TransportError) -> bool {
     }
 }
 
-/// A refusal of the device's cursor, said as what happened to the stream.
-fn diagnose(stream: &StreamName, cursor: &Cursor, e: crate::TransportError) -> String {
-    let error = match crate::client::classify_read(e, stream, cursor) {
-        Error::Transport(e) => return e.to_string(),
-        other => other,
-    };
-    format!("{error} - State::forget lets the device start over with this stream")
+/// A read that failed, said as what happened to the stream - and what helps,
+/// where that is known. Starting over drops what waits to be sent, so it is
+/// named only where the stream this device knew is not there any more.
+fn diagnose(stream: &StreamName, cursor: &Cursor, e: TransportError) -> String {
+    let error = crate::client::classify_read(e, stream, cursor);
+    match error {
+        Error::StreamGone { .. }
+        | Error::StreamReplaced { .. }
+        | Error::CursorAhead { .. }
+        | Error::CursorDiverged { .. } => {
+            format!("{error} - State::forget lets the device start over with this stream")
+        }
+        Error::Unauthorized { .. } => {
+            format!("{error} - open the stream with another key: what waits on this device goes with it")
+        }
+        Error::NewerFormat { .. } => format!("{error} - update the app"),
+        other => other.to_string(),
+    }
 }
 
 fn short(text: &str) -> &str {

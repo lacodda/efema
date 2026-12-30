@@ -46,8 +46,8 @@ pub enum Error {
     QuotaExceeded { stream: StreamName, quota: u64 },
 
     /// The stream this device synced with is not on the relay any more - its
-    /// data was lost or wiped. Nothing was written: a client never creates a
-    /// stream it already knew under a name.
+    /// operator removed it, or its data was lost. Nothing was written: a
+    /// client never creates a stream it already knew under a name.
     #[error("stream {stream} is gone from the relay")]
     StreamGone { stream: StreamName },
     /// The name now belongs to another incarnation of the stream - the relay

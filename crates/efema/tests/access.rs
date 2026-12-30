@@ -67,6 +67,15 @@ async fn a_key_the_relay_does_not_take_says_so() {
     assert_eq!(kept, 1);
     assert!(matches!(why, Error::Unauthorized { .. }), "{why:?}");
     assert!(matches!(client.pull().await, Err(Error::Unauthorized { .. })));
+
+    // Starting over would lose it: the report says what does help, and it
+    // does - another key, and what waited is sent.
+    let report = client.doctor().await.to_string();
+    assert!(report.contains("another key") && !report.contains("forget") && !report.contains("no answer"), "{report}");
+    drop(client);
+    let client = device.open(relay.with(&relay.key("test", Access::Write)), "notes", 1).await;
+    assert_eq!(client.send().await.unwrap().items, 1);
+    assert_eq!(data(&drain(&client).await), [b"after the revocation".as_slice()]);
 }
 
 #[tokio::test(flavor = "multi_thread")]

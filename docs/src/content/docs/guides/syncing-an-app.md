@@ -309,7 +309,7 @@ Four errors say the relay's history is no longer the one this device read:
 
 | Error | What happened |
 | --- | --- |
-| `StreamGone` | the relay has no such stream - its data was lost or wiped |
+| `StreamGone` | the relay has no such stream - its operator [removed it](/efema/guides/removing-a-stream/), or its data was lost |
 | `StreamReplaced` | the name belongs to a new stream now - wiped, then written again |
 | `CursorAhead` | the relay has fewer entries than the device read - restored from an older backup |
 | `CursorDiverged` | the relay's history went another way at the device's cursor |
