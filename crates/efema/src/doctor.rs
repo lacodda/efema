@@ -15,7 +15,7 @@ use lacodda_seal::{KdfParams, KeyId};
 use crate::client::Client;
 use crate::state::Queue;
 use crate::transport::Transport;
-use crate::{DeviceId, Error};
+use crate::{DeviceId, Error, TransportError};
 
 /// How long items may wait on a device before the wait is a problem: a day
 /// without the relay taking them is more than a network that comes and goes.
@@ -44,7 +44,10 @@ pub struct Report {
     pub queue: Result<Queue, String>,
     /// The stream's key.
     pub key: KeyReport,
-    /// What the relay said, or why it said nothing.
+    /// How long the relay took to answer, whatever the answer was: a refusal,
+    /// or that it has no such stream, is one. `None` when nothing answered.
+    pub answered: Option<Duration>,
+    /// The stream as the relay has it, or why that could not be learnt.
     pub relay: Result<RelayReport, String>,
     /// What the relay holds the access key to - whether it writes, how full
     /// its space is - or why that could not be learnt.
@@ -148,9 +151,9 @@ impl Report {
 
 impl fmt::Display for Report {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let relay = match &self.relay {
-            Ok(relay) => format!("{} - answered in {} ms", self.transport, relay.latency.as_millis()),
-            Err(_) => format!("{} - no answer", self.transport),
+        let relay = match self.answered {
+            Some(took) => format!("{} - answered in {} ms", self.transport, took.as_millis()),
+            None => format!("{} - no answer", self.transport),
         };
         let stream = match &self.relay {
             Ok(relay) => format!(
@@ -226,15 +229,31 @@ impl<T: Transport> Client<T> {
     pub async fn doctor(&self) -> Report {
         let cursor = self.cursor().await.map_err(|e| e.to_string());
         let queue = self.queue().await.map_err(|e| e.to_string());
-        let started = Instant::now();
+        let mut answered = None;
         let relay = match &cursor {
-            Ok(cursor) => match self.transport().read(self.stream(), Some(cursor), 1).await {
-                Ok(page) => Ok(RelayReport { latency: started.elapsed(), head: page.head, epoch: page.epoch }),
-                Err(e) => Err(diagnose(self.stream(), cursor, e)),
-            },
+            Ok(cursor) => {
+                let started = Instant::now();
+                let read = self.transport().read(self.stream(), Some(cursor), 1).await;
+                let latency = started.elapsed();
+                answered = read.as_ref().map_or_else(is_an_answer, |_| true).then_some(latency);
+                match read {
+                    Ok(page) => Ok(RelayReport { latency, head: page.head, epoch: page.epoch }),
+                    Err(e) => Err(diagnose(self.stream(), cursor, e)),
+                }
+            }
             Err(e) => Err(e.clone()),
         };
-        let access = self.refresh_limits().await.map_err(|e| e.to_string());
+        let started = Instant::now();
+        let access = self.refresh_limits().await;
+        if answered.is_none() {
+            let heard = match &access {
+                Err(Error::Transport(e)) => is_an_answer(e),
+                Err(_) => false,
+                Ok(_) => true,
+            };
+            answered = heard.then(|| started.elapsed());
+        }
+        let access = access.map_err(|e| e.to_string());
         let lock = self.locked_key();
         let changes = self.passphrase_changes();
         Report {
@@ -246,8 +265,21 @@ impl<T: Transport> Client<T> {
             cursor,
             queue,
             key: KeyReport { id: lock.key_id(), params: lock.params(), locked_at: lock.locked_at(), changes },
+            answered,
             relay,
             access,
+        }
+    }
+}
+
+/// Whether something answered, for a request to end in `e`.
+fn is_an_answer(e: &TransportError) -> bool {
+    match e {
+        TransportError::Refused { .. } | TransportError::NewerFormat { .. } | TransportError::NotProtocol { .. } => {
+            true
+        }
+        TransportError::Unreachable { .. } | TransportError::Stalled { .. } | TransportError::Credentials { .. } => {
+            false
         }
     }
 }
@@ -326,6 +358,7 @@ mod tests {
                 locked_at: SystemTime::now(),
                 changes: 0,
             },
+            answered: Some(Duration::from_millis(3)),
             relay: Ok(RelayReport { latency: Duration::from_millis(3), head: 0, epoch: Epoch(1) }),
             access: Ok(Limits::DEFAULT),
         }

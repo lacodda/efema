@@ -405,6 +405,13 @@ async fn a_relay_that_lost_its_data_is_not_written_into() {
     assert!(matches!(unsent(client.push([b"after"]).await), (1, Error::StreamGone { .. })));
     assert!(matches!(client.pull().await, Err(Error::StreamGone { .. })));
     assert!(relay.transport().read(&name("notes"), None, 10).await.is_err(), "the push created a stream");
+    // The relay did answer: the network is not where to look.
+    let report = client.doctor().await;
+    assert!(report.answered.is_some() && report.relay.is_err(), "{report}");
+    assert!(
+        report.to_string().contains("gone from the relay") && !report.to_string().contains("no answer"),
+        "{report}"
+    );
 
     // Another device starts the stream again: this device's stream is not
     // that one, and it says so instead of mixing into it.
@@ -787,5 +794,6 @@ async fn the_doctor_reports_what_the_device_and_the_relay_know() {
     relay.stop().await;
     let report = on_b.doctor().await;
     assert!(report.relay.is_err() && !report.problems().is_empty(), "{report}");
-    assert!(report.to_string().contains(&url), "{report}");
+    assert!(report.answered.is_none(), "{report}");
+    assert!(report.to_string().contains(&format!("{url} - no answer")), "{report}");
 }
