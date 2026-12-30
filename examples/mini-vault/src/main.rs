@@ -46,7 +46,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Duration;
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, bail, ensure};
 use clap::{Parser, Subcommand};
 use efema::{
     AccessKey, Bucket, Client, Credentials, Epoch, Invite, Place, Relay, Secret, State, StreamName, Transport, WebDav,
@@ -284,6 +284,7 @@ fn read_invitation() -> Result<Invite> {
             text
         }
     };
+    ensure!(!text.trim().is_empty(), "no invitation: MINI_VAULT_INVITE and standard input have nothing in them");
     Ok(text.parse()?)
 }
 
@@ -386,7 +387,8 @@ async fn join(cli: Cli) -> Result<()> {
     Ok(())
 }
 
-/// What there is to read in the stream, as this device first meets it.
+/// What there is to read in the stream, for a device that meets it - or has
+/// synced it before, and is invited again.
 async fn first_look<T: Transport>(
     transport: T,
     state: &State,
@@ -394,7 +396,14 @@ async fn first_look<T: Transport>(
     secret: Secret<'_>,
 ) -> Result<&'static str> {
     let client = Client::open(transport, state, invite.stream().clone(), EPOCH, secret).await?;
-    Ok(if client.pull().await?.entries.is_empty() { "nothing in it yet" } else { "its files come with the first sync" })
+    let read_before = client.cursor().await?.seq > 0;
+    let to_read = !client.pull().await?.entries.is_empty();
+    Ok(match (read_before, to_read) {
+        (false, true) => "its files come with the first sync",
+        (false, false) => "nothing in it yet",
+        (true, true) => "this device has synced it before, and what is new comes with the next sync",
+        (true, false) => "this device has all of it already",
+    })
 }
 
 async fn copy_to<F: Transport>(from: &F, to: Remote, stream: &StreamName) -> Result<()> {
@@ -442,24 +451,40 @@ async fn through<T: Transport>(transport: T, stream: StreamName, cli: Cli) -> Re
         Command::Sync { once } => {
             let folder = folder.expect("a sync has its folder");
             let mut vault = Vault::open(client, &folder, &state_dir.join("index"))?;
+            // Why the last round failed, said once however many fail for it.
+            let mut why = None;
             loop {
                 match vault.sync().await {
-                    Ok(summary) => report(&summary),
-                    Err(e) if once => return Err(e),
+                    Ok(summary) => {
+                        if why.take().is_some() {
+                            println!("syncing again");
+                        }
+                        report(&summary);
+                    }
+                    Err(e) if once || !goes_on(&e) => return Err(e),
                     // The network comes and goes; what was not sent waits on
                     // this device, and the next round sends it.
-                    Err(e) => eprintln!("sync stopped: {e:#} - trying again"),
+                    Err(e) => {
+                        let now = Some(format!("{e:#}"));
+                        if why != now {
+                            eprintln!("sync stopped: {e:#} - trying again");
+                            why = now;
+                        }
+                    }
                 }
                 if once {
                     return Ok(());
                 }
                 // Woken at once by a relay when another device writes - by a
                 // bucket or a share within a few seconds; the timeout is how
-                // often local changes are looked for. One that cannot be
-                // reached is tried again after a pause.
+                // often local changes are looked for. After a failure there
+                // is a pause whatever the wait says: it returns at once when
+                // there is something to read, and what failed may be the
+                // reading of it.
+                let failed = why.is_some();
                 let pause = async {
-                    if vault.client().wait(Duration::from_secs(5)).await.is_err() {
-                        tokio::time::sleep(Duration::from_secs(5)).await;
+                    if failed || vault.client().wait(PAUSE).await.is_err() {
+                        tokio::time::sleep(PAUSE).await;
                     }
                 };
                 tokio::select! {
@@ -468,6 +493,21 @@ async fn through<T: Transport>(transport: T, stream: StreamName, cli: Cli) -> Re
                 }
             }
         }
+    }
+}
+
+/// How often local changes are looked for, and how long a sync that failed
+/// waits before the next.
+const PAUSE: Duration = Duration::from_secs(5);
+
+/// Whether the next round may do what this one did not: the network is back, a
+/// file is no longer held by another program. A stream that is gone or a key
+/// that was revoked stays so, and the person is told instead. A device that
+/// only reads goes on reading.
+fn goes_on(e: &anyhow::Error) -> bool {
+    match e.downcast_ref::<efema::Error>() {
+        Some(e) => e.is_temporary() || matches!(e, efema::Error::ReadOnly { .. }),
+        None => true,
     }
 }
 

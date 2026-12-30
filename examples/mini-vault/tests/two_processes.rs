@@ -18,11 +18,15 @@ struct Relay {
 }
 
 async fn relay() -> Relay {
+    relay_with(efema_server::Config::default()).await
+}
+
+async fn relay_with(config: efema_server::Config) -> Relay {
     let dir = tempfile::tempdir().unwrap();
     let store = efema_server::store::Store::open(dir.path()).unwrap();
     let key = store.add_key(&"vaults".parse().unwrap(), efema_server::Access::Write, "").unwrap().expose();
     drop(store);
-    let relay = efema_server::Relay::open(dir.path(), efema_server::Config::default()).unwrap();
+    let relay = efema_server::Relay::open(dir.path(), config).unwrap();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
     let (stop, stopped) = oneshot::channel::<()>();
@@ -184,6 +188,116 @@ async fn a_key_for_this_machine_is_not_handed_to_a_proxy() {
     assert!(asked.is_err(), "the proxy was asked, from {asked:?}");
 }
 
+/// A device that keeps syncing, told by its output.
+struct Syncing {
+    child: std::process::Child,
+    said: PathBuf,
+}
+
+impl Syncing {
+    fn start(device: &Device, relay: &Relay) -> Self {
+        let said = device.root.path().join("said");
+        let log = std::fs::File::create(&said).unwrap();
+        let child = Command::new(env!("CARGO_BIN_EXE_mini-vault"))
+            .args(["--relay", &relay.url, "--folder"])
+            .arg(device.folder())
+            .arg("--state")
+            .arg(device.root.path().join("state"))
+            .arg("sync")
+            .env("MINI_VAULT_PASSPHRASE", PASSPHRASE)
+            .env("MINI_VAULT_KEY", &relay.key)
+            .stdin(std::process::Stdio::null())
+            .stdout(log.try_clone().unwrap())
+            .stderr(log)
+            .spawn()
+            .unwrap();
+        Self { child, said }
+    }
+
+    fn said(&self) -> String {
+        std::fs::read_to_string(&self.said).unwrap()
+    }
+
+    async fn until(&mut self, what: &str, so: impl Fn(&mut Self) -> bool) {
+        for _ in 0..600 {
+            if so(self) {
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+        panic!("not in a minute: {what}\n{}", self.said());
+    }
+}
+
+impl Drop for Syncing {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+/// A stream its operator removed does not come back by asking: a device in
+/// the middle of its wait says so and stops, and does not ask again and
+/// again.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_device_stops_when_its_stream_is_removed() {
+    let relay = relay().await;
+    let (laptop, phone) = (Device::new(), Device::new());
+    laptop.write("plan.md", b"the plan");
+    laptop.sync(&relay);
+    std::fs::create_dir_all(phone.folder()).unwrap();
+    let mut syncing = Syncing::start(&phone, &relay);
+    syncing.until("the file comes", |s| s.said().contains("applied 1 change(s)")).await;
+
+    let store = efema_server::store::Store::open(relay._dir.path()).unwrap();
+    let (space, name) = ("vaults".parse().unwrap(), "vault".parse().unwrap());
+    let id = store.stream(&space, &name).unwrap().unwrap().id;
+    assert!(store.remove(&space, &name, id).unwrap());
+
+    syncing.until("the device stops", |s| s.child.try_wait().unwrap().is_some()).await;
+    assert!(!syncing.child.wait().unwrap().success());
+    let said = syncing.said();
+    assert!(said.contains("error: stream vault is gone from the relay"), "{said}");
+    assert!(!said.contains("trying again"), "{said}");
+    assert_eq!(phone.files(), laptop.files(), "what it had stays");
+}
+
+/// A space with no room left may get some: a device whose changes do not fit
+/// keeps trying - with a pause between, though there is something to read and
+/// a wait does not wait.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_device_that_is_refused_does_not_ask_without_a_pause() {
+    let limits = efema_server::Limits { quota: 9_000, rate: 120, ..efema_server::Config::default().limits };
+    let relay = relay_with(efema_server::Config { limits, ..efema_server::Config::default() }).await;
+    // Bytes no compression makes smaller: a xorshift's.
+    let noise = |len: usize| {
+        let mut x = 0x2545_f491_4f6c_dd1d_u64;
+        let next = move || {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            (x >> 24) as u8
+        };
+        std::iter::repeat_with(next).take(len).collect::<Vec<u8>>()
+    };
+    let (laptop, phone) = (Device::new(), Device::new());
+    laptop.write("first.bin", &noise(5_000));
+    laptop.sync(&relay);
+    phone.write("second.bin", &noise(6_000));
+    let env = [("MINI_VAULT_KEY", relay.key.as_str())];
+    let full = phone.alone(&["--relay", &relay.url, "sync", "--once"], &env);
+    assert!(String::from_utf8_lossy(&full.stderr).contains("is full"), "{full:?}");
+    laptop.write("small.md", b"something to read");
+    laptop.sync(&relay);
+
+    let mut syncing = Syncing::start(&phone, &relay);
+    syncing.until("the space is full", |s| s.said().contains("is full")).await;
+    tokio::time::sleep(std::time::Duration::from_secs(7)).await;
+    let said = syncing.said();
+    assert_eq!(said.matches("trying again").count(), 1, "said once, and not refused for asking too often: {said}");
+    assert!(syncing.child.try_wait().unwrap().is_none(), "it goes on: {said}");
+}
+
 /// The folder's stream moved to another relay with `mini-vault copy`: each
 /// device syncs there with the state it has, and reads nothing twice.
 #[tokio::test(flavor = "multi_thread")]
@@ -229,6 +343,7 @@ async fn a_device_joins_with_an_invitation_and_the_passphrase() {
     assert!(String::from_utf8_lossy(&lost.stderr).contains("`join` with an invitation"), "{lost:?}");
     let cut = &line.trim()[..60];
     for (invite, passphrase, said) in [
+        ("", PASSPHRASE, "no invitation"),
         (cut, PASSPHRASE, "cut short"),
         ("https://sync.example.com", PASSPHRASE, "not an efema invitation"),
         (line.trim(), "another passphrase", "passphrase"),
@@ -237,14 +352,14 @@ async fn a_device_joins_with_an_invitation_and_the_passphrase() {
         let refused = phone.alone(&["join"], &env);
         assert!(!refused.status.success(), "{refused:?}");
         let error = String::from_utf8_lossy(&refused.stderr);
-        assert!(error.contains(said) && !error.contains(cut), "{error}");
+        assert!(error.contains(said) && (invite.is_empty() || !error.contains(cut)), "{error}");
         assert!(!phone.alone(&["sync", "--once"], &[]).status.success(), "joined with {invite}");
     }
 
     let joined = phone.alone(&["join"], &[("MINI_VAULT_INVITE", &line)]);
     let said = String::from_utf8_lossy(&joined.stdout);
     assert!(joined.status.success(), "{joined:?}");
-    assert!(said.contains(&format!("joined home at {}", relay.url)), "{said}");
+    assert!(said.contains(&format!("joined home at {}: its files come", relay.url)), "{said}");
 
     // From here on it needs neither the address nor the key - and goes both
     // ways, on the stream it was invited to.
@@ -255,6 +370,13 @@ async fn a_device_joins_with_an_invitation_and_the_passphrase() {
     assert!(phone.alone(&["sync", "--once"], &[]).status.success());
     laptop.run(&relay, &["--stream", "home", "sync", "--once"]);
     assert_eq!(phone.files(), laptop.files());
+    // Invited again, it is told what it has: its own entry comes back to it
+    // with the next sync, and then there is nothing more.
+    for said in ["comes with the next sync", "has all of it already"] {
+        let again = phone.alone(&["join"], &[("MINI_VAULT_INVITE", &line)]);
+        assert!(String::from_utf8_lossy(&again.stdout).contains(said), "{again:?}");
+        assert!(phone.alone(&["sync", "--once"], &[]).status.success());
+    }
 
     // And invites the next one with what it has.
     let again = phone.alone(&["invite"], &[]);
