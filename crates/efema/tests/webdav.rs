@@ -113,6 +113,13 @@ impl Settings {
         let answer = request.send().await.unwrap();
         (answer.status(), answer.bytes().await.unwrap().to_vec())
     }
+
+    /// Writes a file directly, around efema, over whatever is there.
+    async fn write(&self, path: &str, body: Vec<u8>) {
+        let request = reqwest::Client::new().put(format!("{}/{path}", self.root()));
+        let answer = request.basic_auth(&self.user, Some(&self.password)).body(body).send().await.unwrap();
+        assert!(answer.status().is_success(), "{path}: {}", answer.status());
+    }
 }
 
 fn batch(entries: &[&[u8]], stream: Option<StreamId>) -> Batch {
@@ -527,11 +534,11 @@ async fn nothing_that_reaches_the_share_is_plaintext() {
     }
 }
 
-/// What a share holds is the bucket's layout, each object created once a
-/// folder of its own holding it as `body` - and nothing is left where
-/// objects are filled.
+/// What a share holds is what the reference page says: each object created
+/// once a folder of its own holding it as `body`, the batches in folders by
+/// their positions - and nothing is left where objects are filled.
 #[tokio::test(flavor = "multi_thread")]
-async fn what_a_share_holds_is_the_layout_of_a_bucket_in_folders() {
+async fn what_a_share_holds_is_layout_2_in_folders() {
     let Some(at) = Settings::from_env() else { return };
     let folder = at.fresh("layout");
     let share = WebDav::new(&format!("{}/{folder}", at.root()), &at.user, &at.password).unwrap();
@@ -545,21 +552,77 @@ async fn what_a_share_holds_is_the_layout_of_a_bucket_in_folders() {
     assert_eq!(status, 200, "the record");
     let mut expected = vec![0xa2, 0x00, 0x50];
     expected.extend_from_slice(id.as_bytes());
-    expected.extend_from_slice(&[0x01, 0x01]);
+    expected.extend_from_slice(&[0x01, 0x02]);
     assert_eq!(record, expected);
     for path in [
         format!("{folder}/.efema-probe/body"),
-        format!("{folder}/notes/{id}/b/99999999999999999998/body"),
-        format!("{folder}/notes/{id}/b/99999999999999999996/body"),
+        format!("{folder}/notes/{id}/b/99999999999999/99/99/98/body"),
+        format!("{folder}/notes/{id}/b/99999999999999/99/99/96/body"),
         format!("{folder}/notes/{id}/o/{}/00000000000000000001", one.key()),
         format!("{folder}/notes/{id}/o/{}/00000000000000000003", two.key()),
     ] {
         assert_eq!(at.ask("HEAD", &path, None).await.0, 200, "{path}");
     }
+    for claim in [
+        format!("{folder}/notes/c/0/"),
+        format!("{folder}/notes/{id}/c/99999999999999999998-0/"),
+        format!("{folder}/notes/{id}/c/99999999999999999996-0/"),
+    ] {
+        assert_eq!(at.ask("PROPFIND", &claim, Some("0")).await.0, 207, "{claim}");
+    }
     let (status, listing) = at.ask("PROPFIND", &format!("{folder}/.efema-temp/"), Some("1")).await;
     let listing = String::from_utf8(listing).unwrap();
     assert_eq!(status, 207);
     assert_eq!(listing.matches("href>").count(), 2, "something was left behind: {listing}");
+}
+
+/// A stream efema made on a share before layout 2 stays in layout 1, and
+/// goes on: read, written and joined as it was, by the releases that made it
+/// too.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stream_made_in_layout_1_goes_on_in_it() {
+    let Some(at) = Settings::from_env() else { return };
+    let stream = at.fresh("flat");
+    let id = StreamId::from_bytes(*b"an old stream...");
+    for folder in [format!("{stream}/"), format!("{stream}/stream/")] {
+        assert_eq!(at.ask("MKCOL", &folder, None).await.0, 201);
+    }
+    let record = [&[0xa2, 0x00, 0x50][..], id.as_bytes(), &[0x01, 0x01]].concat();
+    at.write(&format!("{stream}/stream/body"), record).await;
+
+    let share = at.share();
+    let first = share.append(&stream, &batch(&[b"a", b"b"], None)).await.unwrap();
+    assert_eq!((first.stream, first.first, first.last), (id, 1, 2));
+    let half = share.read(&stream, None, 1).await.unwrap().cursor().unwrap();
+    share.append(&stream, &batch(&[b"c"], Some(id))).await.unwrap();
+    assert!(at.share().append(&stream, &batch(&[b"c"], Some(id))).await.unwrap().repeated);
+    let (status, body) = at.ask("GET", &format!("{stream}/{id}/b/99999999999999999996/body"), None).await;
+    assert_eq!((status.as_u16(), &body[..5]), (200, &[0xa3, 0x00, 0x03, 0x01, 0x58][..]));
+    // Devices that know nothing: one that joins, and one inside a batch.
+    assert_eq!(texts(&everything(&at.share(), &stream, 100).await), ["a", "b", "c"]);
+    assert_eq!(texts(&at.share().read(&stream, Some(&half), 100).await.unwrap().entries), ["b", "c"]);
+}
+
+/// A device that starts asks for the newest batch's summary, not for the
+/// batch: what it takes does not grow with what the last push held.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_start_with_nothing_new_is_light_whatever_the_newest_batch_holds() {
+    let Some(at) = Settings::from_env() else { return };
+    let stream = at.fresh("heavy");
+    let id = at.share().append(&stream, &batch(&[b"start"], None)).await.unwrap().stream;
+    at.share().append(&stream, &batch(&[&noise(1024 * 1024, 7)], Some(id))).await.unwrap();
+    let head = at.share().read(&stream, None, 100).await.unwrap().cursor().unwrap();
+    assert_eq!(head.seq, 2);
+
+    let tear = Tear::start(at.upstream()).await.unwrap();
+    let device = at.through(tear.addr());
+    assert!(device.read(&stream, Some(&head), 100).await.unwrap().entries.is_empty());
+    let down = tear.passed(Direction::Down);
+    assert!(down < 64 * 1024, "{down} bytes to learn that nothing is new");
+    // And it writes after it.
+    let written = device.append(&stream, &batch(&[b"next"], Some(id))).await.unwrap();
+    assert_eq!((written.first, written.repeated), (3, false));
+    assert_eq!(everything(&at.share(), &stream, 100).await.len(), 3);
 }
 
 /// A stream a newer release laid out in a newer layout is not read as this
@@ -572,27 +635,28 @@ async fn a_stream_in_a_newer_layout_is_named_and_not_read() {
     let record = |format: u8| -> &'static [u8] {
         Box::leak([&[0xa2, 0x00, 0x50][..], written.stream.as_bytes(), &[0x01, format]].concat().into_boxed_slice())
     };
-    let newer = Proxy::start(at.upstream(), Some((record(1), record(2)))).await;
+    let newer = Proxy::start(at.upstream(), Some((record(2), record(3)))).await;
     let read = at.through(newer.addr).read(&stream, None, 100).await.unwrap_err();
     assert!(newer.swapped(), "the proxy changed nothing");
     let error = Error::from(read);
-    assert!(matches!(&error, Error::NewerFormat { seq: None, part: efema::Part::Layout, version: 2, .. }), "{error:?}");
+    assert!(matches!(&error, Error::NewerFormat { seq: None, part: efema::Part::Layout, version: 3, .. }), "{error:?}");
 }
 
-/// A batch whose body says it starts somewhere other than the place it
-/// lies at is not read.
+/// A batch at a place it was not written for - whoever runs the share put
+/// one over another - is not read.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_batch_that_lies_elsewhere_than_it_says_is_not_believed() {
     let Some(at) = Settings::from_env() else { return };
     let stream = at.fresh("misplaced");
     let id = at.share().append(&stream, &batch(&[b"a", b"b"], None)).await.unwrap().stream;
-    at.share().append(&stream, &batch(&[b"misplaced-batch"], Some(id))).await.unwrap();
-    // The stored batch at 3 says `first: 3` - 0xa3 0x00 0x03 - and is told
-    // to say 4.
-    let lying =
-        Proxy::start(at.upstream(), Some((&[0xa3, 0x00, 0x03, 0x01, 0x58], &[0xa3, 0x00, 0x04, 0x01, 0x58]))).await;
-    let read = at.through(lying.addr).read(&stream, None, 100).await;
-    assert!(lying.swapped(), "the proxy changed nothing");
+    for text in [b"three", b"four."] {
+        at.share().append(&stream, &batch(&[text], Some(id))).await.unwrap();
+    }
+    let body = |last: &str| format!("{stream}/{id}/b/99999999999999/99/99/{last}/body");
+    let (status, four) = at.ask("GET", &body("95"), None).await;
+    assert_eq!(status, 200);
+    at.write(&body("96"), four).await;
+    let read = at.share().read(&stream, None, 100).await;
     assert!(
         matches!(&read, Err(efema::TransportError::NotProtocol { reason, .. }) if reason.contains("starts at 4")),
         "{read:?}"

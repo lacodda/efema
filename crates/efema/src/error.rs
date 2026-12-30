@@ -184,7 +184,7 @@ pub enum Part {
 impl std::fmt::Display for Part {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
-            Self::Layout => "bucket layout",
+            Self::Layout => "layout",
             Self::Seal => "seal format",
             Self::Lock => "lock format",
             Self::Entry => "entry format",

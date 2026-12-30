@@ -1,16 +1,16 @@
 ---
 title: A stream in a bucket or on a share
-description: Layout 1 of a stream kept in an S3 bucket or on a WebDAV share - the objects, their keys and bodies, the metadata, and how a batch is appended, read and waited for without a server.
+description: How a stream is kept in an S3 bucket or on a WebDAV share - the objects, their keys and bodies, and how a batch is appended, read and waited for without a server.
 ---
 
 How devices keep a stream in an S3 bucket, or on a WebDAV share, with no
 relay in between. The Rust implementations are `efema::Bucket` and
 `efema::WebDav`; this page is the same contract for anyone writing a client
 in another language. Everything below is the bucket's;
-[On a WebDAV share](#on-a-webdav-share) has what is different there. Every device that syncs a stream reads
-what every other one wrote, so the layout is a format like the
-[protocol](/efema/reference/protocol/): it has a number, and a stream laid out
-in another is not read as this one.
+[On a WebDAV share](#on-a-webdav-share) has what is different there. Every
+device that syncs a stream reads what every other one wrote, so the layout is a
+format like the [protocol](/efema/reference/protocol/): it has a number, and a
+stream laid out in one a client does not know is not read as another.
 
 The batches, entries, cursors, chain and batch key are the protocol's own -
 the same CBOR, the same formulas. Only where they are kept differs.
@@ -90,9 +90,10 @@ The stream's incarnation, and the layout it is in:
 | Key | Field | Type | Meaning |
 | --- | --- | --- | --- |
 | 0 | `id` | identity | the stream's identity: 16 random bytes, drawn by the device that created the record - or the identity of the stream a copy brought here |
-| 1 | `format` | uint | the layout: `1` |
+| 1 | `format` | uint | the layout: `1` in a bucket, `2` on a share |
 
-A client that finds another `format` reads nothing of the stream.
+A client that finds a `format` it does not know reads nothing of the stream. A
+stream stays in the layout its record names.
 
 ## Stored batch
 
@@ -131,7 +132,9 @@ To append a batch to `<stream>`:
    another device created it first, its identity is the stream's.
 2. Find the head: the newest batch is the first key of a listing of
    `<stream>/<id>/b/`, its last position and link in its metadata. A stream
-   with no batch has head 0, the genesis link and epoch 0.
+   with no batch has head 0, the genesis link and epoch 0. A client that knows
+   a batch need not list: if nothing is at the place after it, that batch is
+   the newest, and if something is, it may look on from there.
 3. List `<stream>/<id>/o/<batch key>/`. If a batch at one of the positions
    offered there has this batch key, the batch is in the stream: answer with
    where it landed, as `repeated`.
@@ -202,25 +205,72 @@ and no rate is held (`rate` is 2⁶⁴ - 1). `write` is what the probe found.
 
 ## On a WebDAV share
 
-A share keeps the same objects under the same keys, below the folder a client
-is pointed at: the folder is the prefix. WebDAV has no write that creates a
-file only if none is there and that two writers can never both win - Apache's
-`mod_dav` takes `If-None-Match: *` and lets two uploads that start together
-both succeed. So there every object that is created once is a **collection**
-under its key, holding the object as the file `body`: filled where nothing
-reads, and moved into place whole, by one writer at a time.
+A share keeps the same things below the folder a client is pointed at: the
+folder is the prefix. Two things a share does not do shape the rest. It has no
+write that creates a file only if none is there and that two writers can never
+both win: Apache's `mod_dav` takes `If-None-Match: *` and lets two uploads that
+start together both succeed. And it lists a folder whole, with no way to ask
+for the first name or for the names after one.
 
-| Object | On a share |
+So a stream made on a share is in **layout 2**, and its record says so:
+
+| Key | On a share |
 | --- | --- |
-| `.efema-probe` | the collection `.efema-probe/`, holding the probe's line as `body` |
-| `<stream>/stream` | the collection `<stream>/stream/`, holding the record as `body` |
-| `<stream>/<id>/b/<first, from nines>` | a collection, holding the stored batch as `body` |
+| `.efema-probe` | a collection, holding the probe's line as `body` |
+| `<stream>/stream` | a collection, holding the record as `body` |
+| `<stream>/<id>/b/<14 digits>/<2>/<2>/<2>` | a collection, holding the [batch](#a-batch-on-a-share) as `body`: the twenty digits of a bucket's key, cut into folders |
 | `<stream>/<id>/o/<batch key>/<first>` | an empty file, as in a bucket |
+| `<stream>/c/<n>/` | [claim](#creating-an-object) `n` on the record, counted from 0 |
+| `<stream>/<id>/c/<first, from nines>-<n>/` | claim `n` on the batch at `first` |
 | `.efema-temp/<name>/` | a collection being filled, or thrown away; `<name>` is 32 random lowercase hexadecimal digits |
-| `.efema-claims/<key's hash>-<n>/` | claim `n` on a key, counted from 0: a collection, empty once the key is taken. The hash is the first 32 hexadecimal digits, lowercase, of the SHA-256 of the key |
 
-The claim numbered 0 on the key `notes/stream` is
-`.efema-claims/587deaa70f1761b0c404f5f11275aeca-0/`.
+Every object that is created once is a **collection** under its key,
+holding the object as the file `body`: filled where nothing reads, and moved
+into place whole, by one writer at a time.
+
+Position 1 is in `99999999999999/99/99/98`. Position 1234567 is
+`99999999999998/76/54/32`. A folder of batches holds a hundred names at most,
+except the first one, which gains a name for each million positions. The names
+sort as a bucket's keys do, so the newest batch is found by going into the
+first name of each folder: four listings in a stream of any length. A folder
+with nothing in it is one that was made for a batch that never came, and the
+next name is looked into instead.
+
+A name in a folder of batches or offers that is not made of the digits `0` to
+`9` and `a` to `f` is not efema's, and is passed over: systems that show a share
+to people leave files of their own in the folders they open.
+
+A stream that efema before 0.15 made on a share is in layout 1. Its batches are
+right under `b/`, under a bucket's keys and in a bucket's form. It stays that
+way, and is read and written so.
+
+### A batch on a share
+
+A share keeps nothing beside a file, so the batch says of itself what a bucket
+says in the object's metadata, before anything else:
+
+| Key | Field | Type | Meaning |
+| --- | --- | --- | --- |
+| 0 | `summary` | map | the summary, below |
+| 1 | `previous` | link | the chain's link before the batch, as in a bucket |
+| 2 | `batch` | [batch](/efema/reference/protocol/#batch) | the batch as its writer sent it, without `stream` |
+
+The summary:
+
+| Key | Field | Type | Meaning |
+| --- | --- | --- | --- |
+| 0 | `first` | uint | the position of the batch's first entry |
+| 1 | `last` | uint | the position of its last |
+| 2 | `epoch` | uint | its epoch |
+| 3 | `link` | link | the link at its last entry |
+| 4 | `key` | batch key | the batch key |
+
+The keys are written in this order, so the first 16 KiB always hold the
+summary, and of most batches everything: a client that wants to know where a
+batch ends asks for `Range: bytes=0-16383`. A batch whose summary and entries
+disagree is not read.
+
+### Creating an object
 
 To create an object under a key, a client:
 
@@ -237,8 +287,7 @@ To create an object under a key, a client:
    collection it finds in them to a new name under `.efema-temp/`, and
    deletes it there. A move answered with a refusal is done if the collection
    is no longer where it was;
-4. moves its filled collection into its claim, as
-   `.efema-claims/<key's hash>-<n>/<name>/`;
+4. moves its filled collection into its claim, under the name it had;
 5. **looks that the next claim is not open** (`PROPFIND`, `Depth: 0`: `404`).
    If it is, this client was passed: it starts again from 1. An answer that
    is neither `207` nor `404` says nothing, and the creation fails;
@@ -256,13 +305,11 @@ either - it may still be under way.
 
 A collection is made if the one it goes in is there; one that cannot be made
 (`409`) has the one above it made first, up to the share's folder. The folder
-the share's folder goes in is not made: it is `not_found`. A file put where
-there is no collection to put it in is refused with `409`, by some servers
-with `404` or `500`: the collection is made, and the file put again.
+the share's folder goes in is not made: it is `not_found`.
 
-Nothing reads under `.efema-temp/` or `.efema-claims/` but a client that
-creates the same object. A client that stopped halfway leaves a collection
-there and nothing else. Both can be deleted whole while no device writes.
+Nothing reads under `.efema-temp/` or `c/` but a client that creates the same
+object. A client that stopped halfway leaves a collection there and nothing
+else.
 
 ### Why the claims
 
@@ -278,8 +325,9 @@ could still have moved.
 [ADR 0030](https://github.com/lacodda/efema/blob/main/docs/adr/0030-one-writer-at-a-time-on-a-share.md)
 has the measurements.
 
-efema before 0.15 moves to the key with no claim. Its streams are the same,
-and it can write beside a newer one wherever the move alone decides.
+efema before 0.15 moves to the key with no claim. It reads and writes streams in
+layout 1 only, and can write to them beside a newer one wherever the move alone
+decides.
 
 ### Requests
 
@@ -290,12 +338,9 @@ request on it lasts, and refuse a second one with it before doing anything.
 
 ### What changes
 
-- **A share keeps no metadata.** A batch's last position, epoch, link and key
-  are read from its body: the stored batch has them all.
-- **A listing is a `PROPFIND`** of the key's collection with `Depth: 1`,
-  asking for `resourcetype`. A share lists a collection whole and in no order:
-  the client sorts the names and takes from them what a bucket's listing
-  would return. A collection that is not there (`404`) lists nothing.
+- **A listing is a `PROPFIND`** of a collection with `Depth: 1`, asking for
+  `resourcetype`. The names come in no order: the client sorts them. A
+  collection that is not there (`404`) lists nothing.
 - **Waiting** asks for the next place with a `GET` of its `body`.
 - **The probe** is created twice by moving alone, with no claim. Moved twice:
   the share does not honour `Overwrite: F`, and nothing is written to it.

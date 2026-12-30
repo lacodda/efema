@@ -28,7 +28,7 @@ use crate::Part;
 use crate::http::Http;
 use crate::stall::{STALL, Upload};
 use crate::transport::TransportError;
-use layout::{Record, Stored, Summary};
+use layout::{Laid, Layout, Once, Record, Stored, Summary};
 
 /// How many places one batch may try before the append gives up: every
 /// place it loses is a batch another writer put there, so this many is a
@@ -39,6 +39,10 @@ const PLACES: usize = 64;
 /// changes, so what was read of it once holds for good; the memory is only
 /// bounded.
 const REMEMBERED: usize = 4096;
+
+/// How many batches past the newest one it knows a device looks for by name
+/// before it asks for a listing: another device's push is usually one.
+const STEPS: usize = 3;
 
 /// How often a wait looks again: nothing in a bucket or on a share wakes a
 /// device that waits.
@@ -60,6 +64,8 @@ pub(crate) trait Store: Send + Sync + 'static {
     /// The condition a creation is refused by when something is there, as
     /// a person reading a refusal knows it.
     const CONDITION: &'static str;
+    /// How a stream made here is laid out: the newest layout there is here.
+    const LAYOUT: Layout;
 
     /// Where the store is, for people.
     fn base(&self) -> String;
@@ -67,34 +73,39 @@ pub(crate) trait Store: Send + Sync + 'static {
     /// The object under `key`, whole; `None` when there is none.
     fn get(&self, key: &str) -> impl Future<Output = Result<Option<Object>, TransportError>> + Send;
 
-    /// What can be learnt of the batch under `key` at least cost.
-    fn glance(&self, key: &str, first: u64) -> impl Future<Output = Result<Glance, TransportError>> + Send;
-
-    /// Writes `body` under `key`, over whatever is there.
-    fn put(&self, key: &str, body: Vec<u8>) -> impl Future<Output = Result<(), TransportError>> + Send;
-
-    /// Creates `key` with `body` if nothing is under it - in one step that
-    /// two writers can never both win. `summary` is the batch's, for a
-    /// store that keeps it beside the body.
-    fn create(
+    /// What can be learnt at least cost of the batch under `key`, laid out
+    /// as `layout` and starting at `first`.
+    fn glance(
         &self,
         key: &str,
+        layout: Layout,
+        first: u64,
+    ) -> impl Future<Output = Result<Glance, TransportError>> + Send;
+
+    /// Writes an offer: `key`, with nothing in it.
+    fn offer(&self, key: &str) -> impl Future<Output = Result<(), TransportError>> + Send;
+
+    /// Creates `object` with `body` if it is not there - so that two writers
+    /// can never both. `summary` is the batch's, for a store that keeps it
+    /// beside the body.
+    fn create(
+        &self,
+        object: Once<'_>,
         body: Vec<u8>,
         summary: Option<Summary>,
     ) -> impl Future<Output = Result<Created, TransportError>> + Send;
 
-    /// Creates `key` as [`create`](Self::create) does, asking the medium's
-    /// condition and nothing else: what a store puts in front of it to be
-    /// surer than the medium must not answer for it when it is tried out.
-    fn create_bare(&self, key: &str, body: Vec<u8>) -> impl Future<Output = Result<Created, TransportError>> + Send {
-        self.create(key, body, None)
-    }
+    /// Creates `key` with `body` by the medium's own condition and nothing
+    /// else: what a store puts in front of it to be surer than the medium
+    /// must not answer for it when it is tried out.
+    fn create_bare(&self, key: &str, body: Vec<u8>) -> impl Future<Output = Result<Created, TransportError>> + Send;
 
-    /// The keys under `prefix` - which ends with `/` - that come after
-    /// `after`, in key order: at most `max`, or all of them.
+    /// The keys `depth` names below `prefix` - which ends with `/` - that
+    /// come after `after`, in key order: at most `max`, or all of them.
     fn list(
         &self,
         prefix: &str,
+        depth: usize,
         after: Option<&str>,
         max: Option<usize>,
     ) -> impl Future<Output = Result<Vec<String>, TransportError>> + Send;
@@ -112,9 +123,9 @@ pub(crate) struct Object {
 pub(crate) enum Glance {
     /// Nothing is there.
     Missing,
-    /// It is there, as the store keeps it beside the body.
+    /// It is there, and says this of itself, beside its body or at its start.
     Summary(Summary),
-    /// It is there, read whole: the store keeps nothing beside the body.
+    /// It is there, and was read whole.
     Whole(Object),
 }
 
@@ -278,13 +289,13 @@ impl<S: Store> Streams<S> {
     }
 
     /// Which incarnation of `stream` the store has, if any.
-    async fn record(&self, stream: &StreamName) -> Result<Option<StreamId>, TransportError> {
+    async fn record(&self, stream: &StreamName) -> Result<Option<Laid>, TransportError> {
         let Some(object) = self.store.get(&layout::record(stream)).await? else {
             return Ok(None);
         };
         let record: Record = wire::decode(&object.body)
             .map_err(|e| self.not_protocol(format!("the record of stream {stream} does not read: {e}")))?;
-        if record.format > layout::FORMAT {
+        if record.format > S::LAYOUT.number() {
             return Err(TransportError::NewerFormat {
                 at: self.store.base(),
                 stream: stream.clone(),
@@ -292,20 +303,18 @@ impl<S: Store> Streams<S> {
                 version: record.format,
             });
         }
-        if record.format != layout::FORMAT {
-            return Err(
-                self.not_protocol(format!("stream {stream} is laid out in format {}, which none is", record.format))
-            );
-        }
-        Ok(Some(record.id))
+        let layout = Layout::numbered(record.format).ok_or_else(|| {
+            self.not_protocol(format!("stream {stream} is laid out in format {}, which none is", record.format))
+        })?;
+        Ok(Some(Laid { id: record.id, layout }))
     }
 
     /// Makes `stream` the incarnation `id` - or finds the one another
     /// device made first.
-    async fn create_record(&self, stream: &StreamName, id: StreamId) -> Result<StreamId, TransportError> {
-        let record = Record { id, format: layout::FORMAT };
-        match self.store.create(&layout::record(stream), wire::encode(&record), None).await? {
-            Created::Made => Ok(record.id),
+    async fn create_record(&self, stream: &StreamName, id: StreamId) -> Result<Laid, TransportError> {
+        let record = Record { id, format: S::LAYOUT.number() };
+        match self.store.create(Once::Record(stream), wire::encode(&record), None).await? {
+            Created::Made => Ok(Laid { id, layout: S::LAYOUT }),
             Created::Taken => self
                 .record(stream)
                 .await?
@@ -327,12 +336,9 @@ impl<S: Store> Streams<S> {
 
     /// The batch under `key`, at `first`, read from its object: checked
     /// against its key, and against what the store keeps beside it.
-    fn stored(&self, key: &str, first: u64, object: Object) -> Result<Stored, TransportError> {
-        let stored: Stored =
-            wire::decode(&object.body).map_err(|e| self.not_protocol(format!("{key} is not a batch: {e}")))?;
-        if stored.batch.entries.is_empty() {
-            return Err(self.not_protocol(format!("{key} holds a batch of nothing")));
-        }
+    fn stored(&self, key: &str, layout: Layout, first: u64, object: Object) -> Result<Stored, TransportError> {
+        let stored = Stored::decode(&object.body, layout)
+            .map_err(|e| self.not_protocol(format!("{key} is not a batch: {e}")))?;
         // Its own summary - where it starts, ends, links to, what it is -
         // and the one kept beside it for everyone who only looks at that.
         let summary = stored.summary();
@@ -362,112 +368,107 @@ impl<S: Store> Streams<S> {
 
     /// The batch at `first`, as little of it as tells where it ends; `None`
     /// if there is none.
-    async fn summary(&self, stream: &StreamName, id: StreamId, first: u64) -> Result<Option<Summary>, TransportError> {
-        if let Some(summary) = self.known().summaries.get(&(id, first)) {
+    async fn summary(&self, stream: &StreamName, of: Laid, first: u64) -> Result<Option<Summary>, TransportError> {
+        if let Some(summary) = self.known().summaries.get(&(of.id, first)) {
             return Ok(Some(*summary));
         }
-        let key = layout::batch(stream, id, first);
-        match self.store.glance(&key, first).await? {
+        let key = layout::batch(stream, of, first);
+        match self.store.glance(&key, of.layout, first).await? {
             Glance::Missing => Ok(None),
+            Glance::Summary(summary) if summary.first != first => {
+                Err(self.not_protocol(format!("{key} holds a batch that starts at {}", summary.first)))
+            }
             Glance::Summary(summary) => {
-                self.remember(id, summary);
+                self.remember(of.id, summary);
                 Ok(Some(summary))
             }
             Glance::Whole(object) => {
-                let stored = self.stored(&key, first, object)?;
-                Ok(Some(self.keep(id, stored).summary()))
+                let stored = self.stored(&key, of.layout, first, object)?;
+                Ok(Some(self.keep(of.id, stored).summary()))
             }
         }
     }
 
     /// The batch at `first`, whole; `None` if there is none.
-    async fn fetch(
-        &self,
-        stream: &StreamName,
-        id: StreamId,
-        first: u64,
-    ) -> Result<Option<Arc<Stored>>, TransportError> {
+    async fn fetch(&self, stream: &StreamName, of: Laid, first: u64) -> Result<Option<Arc<Stored>>, TransportError> {
         if let Some((known, stored)) = &self.known().body
-            && *known == id
+            && *known == of.id
             && stored.first == first
         {
             return Ok(Some(stored.clone()));
         }
-        let key = layout::batch(stream, id, first);
+        let key = layout::batch(stream, of, first);
         let Some(object) = self.store.get(&key).await? else {
             return Ok(None);
         };
-        let stored = self.stored(&key, first, object)?;
-        Ok(Some(self.keep(id, stored)))
+        let stored = self.stored(&key, of.layout, first, object)?;
+        Ok(Some(self.keep(of.id, stored)))
     }
 
     /// The stream's newest batch, if it has any.
     ///
     /// The newest batch this device knows of is the newest there is when
     /// nothing is at the place after it: a place is only ever taken right
-    /// after the last batch's last entry, and never given back. Else, the
-    /// first key of a listing.
-    async fn newest(&self, stream: &StreamName, id: StreamId) -> Result<Option<Summary>, TransportError> {
-        let known = self.known().summaries.range((id, 0)..=(id, u64::MAX)).next_back().map(|(_, summary)| *summary);
-        if let Some(known) = known
-            && let Some(next) = known.last.checked_add(1)
-            && self.summary(stream, id, next).await?.is_none()
-        {
-            return Ok(Some(known));
+    /// after the last batch's last entry, and never given back. A few places
+    /// on it looks the same way; further behind, or knowing none, it takes
+    /// the first key of a listing.
+    async fn newest(&self, stream: &StreamName, of: Laid) -> Result<Option<Summary>, TransportError> {
+        let whole = (of.id, 0)..=(of.id, u64::MAX);
+        let mut known = self.known().summaries.range(whole).next_back().map(|(_, summary)| *summary);
+        for _ in 0..=STEPS {
+            let Some(next) = known.and_then(|known| known.last.checked_add(1)) else { break };
+            match self.summary(stream, of, next).await? {
+                None => return Ok(known),
+                Some(further) => known = Some(further),
+            }
         }
-        let prefix = layout::batches(stream, id);
-        let Some(key) = self.store.list(&prefix, None, Some(1)).await?.pop() else {
+        let prefix = layout::batches(stream, of.id);
+        let Some(key) = self.store.list(&prefix, of.layout.depth(), None, Some(1)).await?.pop() else {
             return Ok(None);
         };
-        self.listed(stream, id, &prefix, &key).await.map(Some)
+        self.listed(stream, of, &prefix, &key).await.map(Some)
     }
 
     /// The batch that holds position `seq`, if one does: the newest batch
     /// that starts at it or before it - the first key of a listing after the
     /// key of `seq + 1` - if it reaches that far.
-    async fn holding(&self, stream: &StreamName, id: StreamId, seq: u64) -> Result<Option<Summary>, TransportError> {
+    async fn holding(&self, stream: &StreamName, of: Laid, seq: u64) -> Result<Option<Summary>, TransportError> {
         let remembered = self
             .known()
             .summaries
-            .range(..=(id, seq))
+            .range(..=(of.id, seq))
             .next_back()
-            .filter(|((known, _), summary)| *known == id && summary.last >= seq)
+            .filter(|((known, _), summary)| *known == of.id && summary.last >= seq)
             .map(|(_, summary)| *summary);
         if remembered.is_some() {
             return Ok(remembered);
         }
-        let prefix = layout::batches(stream, id);
-        let after = seq.checked_add(1).map(|next| layout::batch(stream, id, next));
-        let Some(key) = self.store.list(&prefix, after.as_deref(), Some(1)).await?.pop() else {
+        let prefix = layout::batches(stream, of.id);
+        let after = seq.checked_add(1).map(|next| layout::batch(stream, of, next));
+        let Some(key) = self.store.list(&prefix, of.layout.depth(), after.as_deref(), Some(1)).await?.pop() else {
             return Ok(None);
         };
-        let summary = self.listed(stream, id, &prefix, &key).await?;
+        let summary = self.listed(stream, of, &prefix, &key).await?;
         Ok((summary.last >= seq).then_some(summary))
     }
 
     /// The batch a listing named.
-    async fn listed(
-        &self,
-        stream: &StreamName,
-        id: StreamId,
-        prefix: &str,
-        key: &str,
-    ) -> Result<Summary, TransportError> {
-        let first = layout::first_of(key, prefix)
+    async fn listed(&self, stream: &StreamName, of: Laid, prefix: &str, key: &str) -> Result<Summary, TransportError> {
+        let first = layout::first_of(key, prefix, of.layout)
             .ok_or_else(|| self.not_protocol(format!("{key} is among the batches, and is not one")))?;
-        self.summary(stream, id, first)
+        self.summary(stream, of, first)
             .await?
             .ok_or_else(|| self.not_protocol(format!("{key} was listed, and is not there")))
     }
 
     /// Where the batch with `key` landed, if it did: at one of the places it
     /// was offered at.
-    async fn landed(&self, stream: &StreamName, id: StreamId, key: &Hash) -> Result<Option<Summary>, TransportError> {
-        let prefix = layout::offers(stream, id, key);
-        for offer in self.store.list(&prefix, None, None).await? {
+    async fn landed(&self, stream: &StreamName, of: Laid, key: &Hash) -> Result<Option<Summary>, TransportError> {
+        let prefix = layout::offers(stream, of.id, key);
+        for offer in self.store.list(&prefix, 1, None, None).await? {
             let first = layout::offered_at(&offer, &prefix)
                 .ok_or_else(|| self.not_protocol(format!("{offer} is among the offers, and is not one")))?;
-            if let Some(summary) = self.summary(stream, id, first).await?
+            if let Some(summary) = self.summary(stream, of, first).await?
                 && summary.key == *key
             {
                 return Ok(Some(summary));
@@ -479,16 +480,16 @@ impl<S: Store> Streams<S> {
     /// How a watched stream stands now. Looked at before: the next place
     /// only, unless something is there.
     async fn look(&self, stream: &StreamName, before: Option<Seen>) -> Result<Seen, TransportError> {
-        let Some(id) = self.record(stream).await? else {
+        let Some(of) = self.record(stream).await? else {
             return Ok(Seen { id: None, head: 0 });
         };
         if let Some(before) = before
-            && before.id == Some(id)
-            && self.summary(stream, id, before.head + 1).await?.is_none()
+            && before.id == Some(of.id)
+            && self.summary(stream, of, before.head + 1).await?.is_none()
         {
             return Ok(before);
         }
-        Ok(Seen { id: Some(id), head: self.newest(stream, id).await?.map_or(0, |newest| newest.last) })
+        Ok(Seen { id: Some(of.id), head: self.newest(stream, of).await?.map_or(0, |newest| newest.last) })
     }
 
     /// The protocol's defaults, with no quota and nothing counted - and
@@ -502,24 +503,24 @@ impl<S: Store> Streams<S> {
             return Err(self.refusal(ProblemCode::BadRequest, "a batch has at least one entry".into()));
         }
         self.writable().await?;
-        let id = match (self.record(stream).await?, batch.stream) {
-            (Some(id), Some(expected)) if id != expected => {
+        let of = match (self.record(stream).await?, batch.stream) {
+            (Some(of), Some(expected)) if of.id != expected => {
                 return Err(self.refusal(
                     ProblemCode::StreamReplaced,
-                    format!("the batch expects stream {expected}, and {stream} is now stream {id}"),
+                    format!("the batch expects stream {expected}, and {stream} is now stream {}", of.id),
                 ));
             }
-            (Some(id), _) => id,
+            (Some(of), _) => of,
             // A copy's first batch: the stream it copies, under its identity.
             (None, Some(expected)) if batch.first == Some(1) => {
-                let id = self.create_record(stream, expected).await?;
-                if id != expected {
+                let of = self.create_record(stream, expected).await?;
+                if of.id != expected {
                     return Err(self.refusal(
                         ProblemCode::StreamReplaced,
-                        format!("the batch expects stream {expected}, and {stream} is now stream {id}"),
+                        format!("the batch expects stream {expected}, and {stream} is now stream {}", of.id),
                     ));
                 }
-                id
+                of
             }
             (None, Some(expected)) => {
                 return Err(self.refusal(
@@ -562,20 +563,21 @@ impl<S: Store> Streams<S> {
             return Err(self.refused(refusal));
         }
 
+        let id = of.id;
         let key = batch.key();
         let mut stored = Stored {
             first: 0,
             previous: chain::genesis(&id),
             batch: Batch { epoch: batch.epoch, entries: batch.entries.clone(), stream: None, first: None },
         };
-        let mut newest = self.newest(stream, id).await?;
+        let mut newest = self.newest(stream, of).await?;
         for _ in 0..PLACES {
             // A batch the stream has is answered, before the epoch is looked
             // at - and looked for after the head, every time: a batch at or
             // below the head seen was put after its offer, so the offer is
             // there to be found. Looked for first, a sending of the same batch
             // from elsewhere could land in between, and this one after it.
-            if let Some(landed) = self.landed(stream, id, &key).await? {
+            if let Some(landed) = self.landed(stream, of, &key).await? {
                 let epoch = newest.map_or(landed.epoch, |newest| newest.epoch.max(landed.epoch));
                 return Ok(Written { stream: id, epoch, first: landed.first, last: landed.last, repeated: true });
             }
@@ -603,9 +605,9 @@ impl<S: Store> Streams<S> {
             stored.previous = previous;
             let summary = stored.summary();
             // The offer first: wherever the batch may land, an offer says so.
-            self.store.put(&layout::offer(stream, id, &key, stored.first), Vec::new()).await?;
-            let place = layout::batch(stream, id, stored.first);
-            match self.store.create(&place, wire::encode(&stored), Some(summary)).await? {
+            self.store.offer(&layout::offer(stream, id, &key, stored.first)).await?;
+            let place = Once::Batch(stream, of, stored.first);
+            match self.store.create(place, stored.encode(of.layout), Some(summary)).await? {
                 Created::Made => {
                     self.remember(id, summary);
                     return Ok(Written {
@@ -620,13 +622,11 @@ impl<S: Store> Streams<S> {
                 // elsewhere, which the next round finds by its offer. The
                 // stream went on at least to the place lost.
                 Created::Taken => {
-                    newest = match self.newest(stream, id).await? {
+                    newest = match self.newest(stream, of).await? {
                         Some(now) if now.last >= stored.first => Some(now),
-                        _ => Some(
-                            self.summary(stream, id, stored.first)
-                                .await?
-                                .ok_or_else(|| self.not_protocol(format!("{place} was taken, and is not there")))?,
-                        ),
+                        _ => Some(self.summary(stream, of, stored.first).await?.ok_or_else(|| {
+                            self.not_protocol(format!("{} was taken, and is not there", place.key()))
+                        })?),
                     };
                 }
             }
@@ -649,10 +649,11 @@ impl<S: Store> Streams<S> {
                 format!("a page is from 1 to {} entries", limits::PAGE_ENTRIES_MAX),
             ));
         }
-        let id = self
+        let of = self
             .record(stream)
             .await?
             .ok_or_else(|| self.refusal(ProblemCode::StreamNotFound, format!("there is no stream named {stream}")))?;
+        let id = of.id;
         if let Some(cursor) = after
             && cursor.stream != id
         {
@@ -661,7 +662,7 @@ impl<S: Store> Streams<S> {
                 format!("the cursor belongs to stream {}, and {stream} is now stream {id}", cursor.stream),
             ));
         }
-        let newest = self.newest(stream, id).await?;
+        let newest = self.newest(stream, of).await?;
         let (head, epoch) = newest.map_or((0, Epoch(0)), |newest| (newest.last, newest.epoch));
 
         // Where the reader stands, checked against the history there.
@@ -680,14 +681,14 @@ impl<S: Store> Streams<S> {
                 let link = if cursor.seq == 0 {
                     chain::genesis(&id)
                 } else {
-                    let found = self.holding(stream, id, cursor.seq).await?.ok_or_else(|| {
+                    let found = self.holding(stream, of, cursor.seq).await?.ok_or_else(|| {
                         self.not_protocol(format!("position {} of {stream} is in no batch", cursor.seq))
                     })?;
                     holder = Some(found);
                     if found.last == cursor.seq {
                         found.link
                     } else {
-                        let stored = self.fetch(stream, id, found.first).await?.ok_or_else(|| {
+                        let stored = self.fetch(stream, of, found.first).await?.ok_or_else(|| {
                             self.not_protocol(format!("the batch at {} of {stream} was there, and is not", found.first))
                         })?;
                         stored.links().find(|(seq, ..)| *seq == cursor.seq).map(|(_, link, _)| link).ok_or_else(
@@ -715,7 +716,7 @@ impl<S: Store> Streams<S> {
             _ => next,
         };
         'page: while next <= head && entries.len() < limit {
-            let stored = self.fetch(stream, id, start).await?.ok_or_else(|| {
+            let stored = self.fetch(stream, of, start).await?.ok_or_else(|| {
                 self.not_protocol(format!("stream {stream} has no batch at {start}, below its last position {head}"))
             })?;
             for entry in stored.entries_from(next) {

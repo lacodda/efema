@@ -38,7 +38,7 @@ both names of a move, so there the move alone decides.
 from inside that claim.**
 
 1. It fills its folder under `.efema-temp/`, as before.
-2. It makes the folder of claim 0 on the key, `.efema-claims/<hash>-0`. If it
+2. It makes the folder of claim 0 on the key, in the stream's own folder. If it
    is there already, it waits for the key to be taken; if that does not happen
    in five seconds, it makes claim 1, and so on.
 3. Holding a claim later than the first, it moves whatever lies in the earlier
@@ -62,9 +62,10 @@ know what their hosted drive runs.
 nothing is deleted: a server empties a folder before it takes it away, and a
 move still under way would carry an empty one into place.
 
-**The layout stays number 1.** The objects and their keys are as they were, and
-a reader sees no difference. The claim's name is in the format's vectors, since
-writers have to agree on it.
+**A claim lies in its stream's folder**, under a name made from the object's
+key, so a stream that is deleted takes its claims along. The names are in the
+format's vectors, since writers have to agree on them. A reader sees nothing of
+them, and streams in layout 1 are written the same way.
 
 ## Alternatives
 
@@ -87,13 +88,12 @@ writers have to agree on it.
 
 - A write of one batch takes six requests to get into place, where it took
   three.
-- A share holds one empty folder more for each object. They can be deleted
-  whole, with `.efema-temp/`, while no device writes; efema does not do it
-  itself.
+- A share holds one empty folder more for each object. efema does not delete
+  them.
 - A writer that dies between its claim and its move holds the others up for
   five seconds, once, at that place.
-- efema 0.14 and older moves with no claim. It reads and writes the same
-  streams, and beside it a new release is only as safe as the server's move: on
+- efema 0.14 and older moves with no claim. It reads and writes the streams it
+  made, and beside it a new release is only as safe as the server's move: on
   Nextcloud and ownCloud every device has to be updated.
 - CI runs every test of the share, and the first sync, against Apache, rclone,
   Nextcloud and ownCloud Infinite Scale on every change. A stand inside the

@@ -19,9 +19,11 @@
 //! So writers of one key come one at a time: `claim` has how.
 
 mod claim;
+#[cfg(test)]
+mod stand;
 
 use std::fmt;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use bytes::Bytes;
@@ -31,7 +33,7 @@ use reqwest::{Method, StatusCode, Url};
 
 use crate::http::Http;
 use crate::relay::{InvalidUrl, address};
-use crate::store::layout::{self, Summary};
+use crate::store::layout::{self, Layout, Once, Summary};
 use crate::store::{self, Answer, Created, Glance, Object, Store, Streams, problem, xml};
 use crate::transport::{Transport, TransportError};
 use claim::Placed;
@@ -39,6 +41,9 @@ use claim::Placed;
 /// What a listing asks of each thing in a collection: only what it is.
 const PROPFIND: &str =
     r#"<?xml version="1.0" encoding="utf-8"?><propfind xmlns="DAV:"><prop><resourcetype/></prop></propfind>"#;
+
+/// What is asked of a batch to learn its summary: enough for all of most.
+const START: &str = "bytes=0-16383";
 
 /// How many collections making one may take, the share's own folder
 /// included: deeper than any key efema writes.
@@ -74,8 +79,9 @@ fn pause(attempt: u32) -> Duration {
 /// written.
 ///
 /// The server must refuse to move a folder onto a name that is taken
-/// (`MOVE` with `Overwrite: F`), in one step. Apache's `mod_dav` does, and
-/// the tests run against it. Before its first write a `WebDav` checks the
+/// (`MOVE` with `Overwrite: F`), and let one of two have a folder both make
+/// or move away. The tests run against Apache, rclone, Nextcloud and
+/// ownCloud Infinite Scale. Before its first write a `WebDav` checks the
 /// refusal by moving a folder onto one of its own twice, and refuses to
 /// write to a share that lets the second through - a stream there would fork
 /// without a word.
@@ -107,8 +113,10 @@ pub(crate) struct Share {
     user: String,
     password: String,
     http: Http,
-    /// How long the first claim on a key is left to its holder.
+    /// How long the first claim on an object is left to its holder.
     patience: Duration,
+    /// The collection the last object went in.
+    last: Mutex<Option<String>>,
 }
 
 /// A name no one else uses.
@@ -157,6 +165,7 @@ impl WebDav {
             password: password.to_string(),
             http,
             patience: claim::PATIENCE,
+            last: Mutex::new(None),
         }))))
     }
 }
@@ -321,6 +330,18 @@ impl Share {
         }
     }
 
+    /// Makes the collection an object goes in, if the one before went in
+    /// another: a batch that starts a new folder finds it there instead of
+    /// being refused first. `place` makes one that is missed here.
+    async fn ready(&self, up: &str) -> Result<(), TransportError> {
+        let last = || self.last.lock().unwrap_or_else(PoisonError::into_inner);
+        if last().as_deref().is_some_and(|last| last != up) {
+            self.make(up).await?;
+        }
+        *last() = Some(up.to_string());
+        Ok(())
+    }
+
     /// Makes the collection `key`, if it is not there.
     async fn mkcol(&self, key: &str) -> Result<Making, TransportError> {
         let answer = self.send("MKCOL", &self.collection(key), &[], None).await?;
@@ -367,23 +388,10 @@ impl Share {
         }
     }
 
-    /// Writes `body` under `key` once the collection it goes in is there.
+    /// Writes `body` under `key`, in a collection that is there: of one that
+    /// is not each server says so its own way, `409`, `404` or `500`.
     async fn write(&self, key: &str, body: Vec<u8>) -> Result<(), TransportError> {
-        let mut answer = self.send("PUT", &self.url(key), &[], Some(body.clone())).await?;
-        if let Some(up) = parent(key) {
-            let nothing_to_go_in = match answer.status {
-                // By the book, and Nextcloud.
-                StatusCode::CONFLICT | StatusCode::NOT_FOUND => true,
-                // ownCloud Infinite Scale, of an empty file: a fault, whose
-                // reason a look tells.
-                status if status.is_server_error() => !self.holds(up).await?,
-                _ => false,
-            };
-            if nothing_to_go_in {
-                self.make(up).await?;
-                answer = self.send("PUT", &self.url(key), &[], Some(body)).await?;
-            }
-        }
+        let answer = self.send("PUT", &self.url(key), &[], Some(body)).await?;
         if answer.status.is_success() { Ok(()) } else { Err(self.write_refused(&answer).await) }
     }
 
@@ -449,6 +457,7 @@ impl Share {
 impl Store for Share {
     const NAME: &'static str = "share";
     const CONDITION: &'static str = "Overwrite: F";
+    const LAYOUT: Layout = Layout::Folders;
 
     fn base(&self) -> String {
         self.base.clone()
@@ -464,19 +473,49 @@ impl Store for Share {
         }
     }
 
-    /// The batch, whole: a share keeps nothing beside a file.
-    async fn glance(&self, key: &str, _first: u64) -> Result<Glance, TransportError> {
-        Ok(self.get(key).await?.map_or(Glance::Missing, Glance::Whole))
+    /// The start of the batch, which has its summary - and is most batches
+    /// whole. Of one laid out without a summary, all of it.
+    async fn glance(&self, key: &str, layout: Layout, _first: u64) -> Result<Glance, TransportError> {
+        if layout == Layout::Flat {
+            return Ok(self.get(key).await?.map_or(Glance::Missing, Glance::Whole));
+        }
+        let url = self.url(&format!("{key}/{}", layout::BODY));
+        let answer = self.send("GET", &url, &[("range", START)], None).await?;
+        match answer.status {
+            StatusCode::NOT_FOUND => Ok(Glance::Missing),
+            // `bytes 0-16383/70000`: a part, unless it is as long as all of it.
+            StatusCode::PARTIAL_CONTENT => {
+                let all = answer.header("content-range").and_then(|range| range.rsplit('/').next()?.parse().ok());
+                if all == Some(answer.body.len() as u64) {
+                    return Ok(Glance::Whole(Object { body: answer.body, kept: None }));
+                }
+                Summary::of_start(&answer.body)
+                    .map(Glance::Summary)
+                    .ok_or_else(|| self.not_protocol(format!("{key} is not a batch: it does not start with a summary")))
+            }
+            // A server that knows no ranges sends all of it.
+            status if status.is_success() => Ok(Glance::Whole(Object { body: answer.body, kept: None })),
+            _ => Err(self.refused(&answer)),
+        }
     }
 
-    async fn put(&self, key: &str, body: Vec<u8>) -> Result<(), TransportError> {
-        self.write(key, body).await
+    /// An empty file, in a collection of the batch's own.
+    async fn offer(&self, key: &str) -> Result<(), TransportError> {
+        if let Some(up) = parent(key) {
+            self.make(up).await?;
+        }
+        self.write(key, Vec::new()).await
     }
 
-    /// Fills a collection of its own, and moves it to `key` while no other
-    /// writer does: see [`claim`].
-    async fn create(&self, key: &str, body: Vec<u8>, _summary: Option<Summary>) -> Result<Created, TransportError> {
-        self.create_claimed(key, body).await
+    /// Fills a collection of its own, and moves it to the object's key while
+    /// no other writer does: see [`claim`].
+    async fn create(
+        &self,
+        object: Once<'_>,
+        body: Vec<u8>,
+        _summary: Option<Summary>,
+    ) -> Result<Created, TransportError> {
+        self.create_claimed(object, body).await
     }
 
     /// The move alone: whether the share refuses it onto a name that is
@@ -493,10 +532,42 @@ impl Store for Share {
         }
     }
 
-    /// A `PROPFIND` of the collection, sorted and cut here: a share lists a
-    /// collection whole, in no order.
-    async fn list(&self, prefix: &str, after: Option<&str>, max: Option<usize>) -> Result<Vec<String>, TransportError> {
-        let collection = prefix.trim_end_matches('/');
+    /// Folder by folder, the first name first, until there are enough: a
+    /// folder is looked into only when the ones before it held too little.
+    async fn list(
+        &self,
+        prefix: &str,
+        depth: usize,
+        after: Option<&str>,
+        max: Option<usize>,
+    ) -> Result<Vec<String>, TransportError> {
+        let max = max.unwrap_or(usize::MAX);
+        let mut found = Vec::new();
+        let mut folders = vec![(prefix.trim_end_matches('/').to_string(), depth)];
+        while found.len() < max
+            && let Some((folder, depth)) = folders.pop()
+        {
+            let mut keys = self.inside(&folder).await?;
+            if depth <= 1 {
+                keys.retain(|key| after.is_none_or(|after| key.as_str() > after));
+                found.extend(keys);
+            } else {
+                // The folder `after` is in may hold keys that come after it.
+                keys.retain(|key| after.is_none_or(|after| after.get(..key.len()).is_none_or(|up| key.as_str() >= up)));
+                folders.extend(keys.into_iter().rev().map(|key| (key, depth - 1)));
+            }
+        }
+        found.truncate(max);
+        Ok(found)
+    }
+}
+
+impl Share {
+    /// The keys right inside a collection, sorted: a `PROPFIND`, which lists
+    /// it whole and in no order. A name efema does not write is passed over -
+    /// a system that shows the share to people leaves files of its own in
+    /// every folder they open (`.DS_Store`, `@eaDir`, `Thumbs.db`).
+    async fn inside(&self, collection: &str) -> Result<Vec<String>, TransportError> {
         let url = self.collection(collection);
         let headers = [("depth", "1"), ("content-type", "application/xml; charset=utf-8")];
         let answer = self.send("PROPFIND", &url, &headers, Some(PROPFIND.as_bytes().to_vec())).await?;
@@ -511,11 +582,10 @@ impl Store for Share {
         let mut keys: Vec<String> = children(&listed, text)
             .map_err(|reason| self.not_protocol(reason))?
             .into_iter()
+            .filter(|name| name.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')))
             .map(|name| format!("{collection}/{name}"))
-            .filter(|key| after.is_none_or(|after| key.as_str() > after))
             .collect();
         keys.sort();
-        keys.truncate(max.unwrap_or(usize::MAX));
         Ok(keys)
     }
 }
@@ -558,6 +628,11 @@ impl Transport for WebDav {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::Ordering;
+
+    use efema_proto::{Epoch, chain};
+
+    use super::stand::*;
     use super::*;
 
     #[test]
@@ -695,5 +770,201 @@ mod tests {
         let TransportError::Refused { problem, .. } = code(423) else { panic!("a refusal") };
         assert_eq!(problem.retry, Some(1));
         assert!(matches!(code(418), TransportError::NotProtocol { .. }));
+    }
+
+    /// The start of a batch tells what it is, however long it is - on a
+    /// server that sends a part of a file, and on one that sends it whole.
+    #[tokio::test]
+    async fn a_look_at_a_batch_takes_no_more_than_its_start() {
+        let (stand, base) = Stand::start(Duration::ZERO).await;
+        let share = share(&base, LONG);
+        let batch = |first: u64| {
+            let entries = vec![vec![7; if first % 2 == 1 { 9 } else { 70_000 }]];
+            let batch = Batch { epoch: Epoch(1), entries, stream: None, first: None };
+            layout::Stored { first, previous: chain::genesis(&FLAT.id), batch }
+        };
+        for (of, first) in [(FOLDERS, 1), (FOLDERS, 2), (FLAT, 11), (FLAT, 12)] {
+            let object = Once::Batch(&NOTES, of, first);
+            assert!(made(share.create(object, batch(first).encode(of.layout), None).await));
+        }
+        let glance = async |of: layout::Laid, first: u64| {
+            let key = Once::Batch(&NOTES, of, first).key();
+            match share.glance(&key, of.layout, first).await.unwrap() {
+                Glance::Missing => "missing",
+                Glance::Whole(object) => {
+                    assert_eq!(layout::Stored::decode(&object.body, of.layout).unwrap(), batch(first));
+                    "whole"
+                }
+                Glance::Summary(summary) => {
+                    assert_eq!(summary, batch(first).summary());
+                    "summary"
+                }
+            }
+        };
+        assert_eq!(glance(FOLDERS, 1).await, "whole", "it is shorter than what is asked for");
+        assert_eq!(glance(FOLDERS, 2).await, "summary");
+        assert_eq!(glance(FOLDERS, 3).await, "missing");
+        assert_eq!(glance(FLAT, 11).await, "whole");
+        assert_eq!(glance(FLAT, 12).await, "whole", "layout 1 does not start with a summary");
+        stand.whole.store(true, Ordering::Relaxed);
+        assert_eq!(glance(FOLDERS, 2).await, "whole");
+    }
+
+    /// Whoever runs the share put one batch over another: it is not taken
+    /// for the one that belongs there, read whole or from its start.
+    #[tokio::test]
+    async fn a_batch_at_a_place_it_was_not_written_for_is_not_believed() {
+        for len in [9, 70_000] {
+            let (stand, base) = Stand::start(Duration::ZERO).await;
+            let device = || Streams::new(share(&base, LONG));
+            let batch = |byte: u8| one(vec![byte; len]);
+            let here = device();
+            let id = here.append(&NOTES, &batch(1)).await.unwrap().stream;
+            for byte in 2..=4 {
+                here.append(&NOTES, &batch(byte)).await.unwrap();
+            }
+            let of = layout::Laid { id, layout: Layout::Folders };
+            let body = |first: u64| format!("{}/{}", Once::Batch(&NOTES, of, first).key(), layout::BODY);
+            {
+                let mut things = stand.things.lock().unwrap();
+                let third = things[&body(3)].clone();
+                things.insert(body(4), third);
+            }
+            let refused = device().read(&NOTES, None, 100).await.unwrap_err();
+            assert!(refused.to_string().contains("holds a batch that starts at 3"), "{refused}");
+        }
+    }
+
+    fn one(text: impl Into<Vec<u8>>) -> Batch {
+        Batch { epoch: Epoch(1), entries: vec![text.into()], stream: None, first: None }
+    }
+
+    /// Puts the record of a stream into the stand, laid out as `format`.
+    fn recorded(stand: &Stand, format: u32) {
+        let record = layout::Record { id: FLAT.id, format };
+        let mut things = stand.things.lock().unwrap();
+        things.insert(layout::record(&NOTES), None);
+        things.insert(format!("{}/{}", layout::record(&NOTES), layout::BODY), Some(efema_proto::wire::encode(&record)));
+    }
+
+    /// A stream stays in the layout it was made in: beside a release that
+    /// knows no other, nothing else would do.
+    #[tokio::test]
+    async fn a_stream_in_layout_1_is_written_and_read_in_it() {
+        let (stand, base) = Stand::start(Duration::ZERO).await;
+        recorded(&stand, 1);
+        let device = || Streams::new(share(&base, LONG));
+        let here = device();
+        for first in 1..=6 {
+            let written = here.append(&NOTES, &one(format!("entry {first}"))).await.unwrap();
+            assert_eq!((written.stream, written.first, written.repeated), (FLAT.id, first, false));
+            let key = Once::Batch(&NOTES, FLAT, first).key();
+            let body = stand.things.lock().unwrap()[&format!("{key}/{}", layout::BODY)].clone().unwrap();
+            assert!(layout::Stored::decode(&body, Layout::Flat).is_ok(), "{key}");
+        }
+        let page = device().read(&NOTES, None, 4).await.unwrap();
+        assert_eq!((page.head, page.entries.len()), (6, 4));
+        let rest = device().read(&NOTES, page.cursor().as_ref(), 100).await.unwrap();
+        assert_eq!(rest.entries.iter().map(|entry| entry.seq).collect::<Vec<_>>(), [5, 6]);
+        assert!(device().append(&NOTES, &one("entry 2")).await.unwrap().repeated);
+    }
+
+    #[tokio::test]
+    async fn a_layout_this_release_does_not_know_is_not_read() {
+        let (stand, base) = Stand::start(Duration::ZERO).await;
+        recorded(&stand, 3);
+        let refused = Streams::new(share(&base, LONG)).read(&NOTES, None, 1).await.unwrap_err();
+        assert!(matches!(&refused, TransportError::NewerFormat { version: 3, .. }), "{refused:?}");
+        recorded(&stand, 0);
+        let refused = Streams::new(share(&base, LONG)).read(&NOTES, None, 1).await.unwrap_err();
+        assert!(matches!(&refused, TransportError::NotProtocol { .. }), "{refused:?}");
+    }
+
+    /// A device a few batches behind finds the head by looking at the places
+    /// after the one it knows; one further behind asks for listings, and so
+    /// does one that knows nothing.
+    #[tokio::test]
+    async fn a_device_a_little_behind_asks_for_no_listing() {
+        let (stand, base) = Stand::start(Duration::ZERO).await;
+        let (here, there) = (Streams::new(share(&base, LONG)), Streams::new(share(&base, LONG)));
+        let batches = |asked: &str| asked.starts_with("PROPFIND ") && asked.contains("/b");
+        let mut head = here.append(&NOTES, &one("first")).await.unwrap().last;
+        here.read(&NOTES, None, 1).await.unwrap();
+        for (behind, listings) in [(0, 0), (1, 0), (3, 0), (4, 4), (9, 4)] {
+            for _ in 0..behind {
+                head = there.append(&NOTES, &one(format!("entry {head}"))).await.unwrap().last;
+            }
+            let before = stand.asked(batches);
+            assert_eq!(here.read(&NOTES, None, 1).await.unwrap().head, head, "{behind} behind");
+            assert_eq!(stand.asked(batches) - before, listings, "{behind} behind");
+        }
+        let before = stand.asked(batches);
+        assert_eq!(Streams::new(share(&base, LONG)).read(&NOTES, None, 1).await.unwrap().head, head);
+        assert_eq!(stand.asked(batches) - before, 4, "knowing nothing");
+    }
+
+    /// Each server has its own refusal for a file with no folder to go in, so
+    /// none is asked for: the folder is made first.
+    #[tokio::test]
+    async fn an_offer_is_written_into_a_folder_that_is_there() {
+        let (stand, base) = Stand::start(Duration::ZERO).await;
+        let offer = |n: u32| format!("notes/{ID}/o/k/{n}");
+        share(&base, LONG).offer(&offer(1)).await.unwrap();
+        share(&base, LONG).offer(&offer(2)).await.unwrap();
+        assert!(stand.has(&offer(1)) && stand.has(&offer(2)));
+        assert_eq!(stand.asked(|asked| asked.starts_with("PUT ")), 2);
+    }
+
+    /// Batches that each start a folder of their own: after the first, none
+    /// is refused for want of one.
+    #[tokio::test]
+    async fn the_folder_of_the_next_batch_is_made_before_it_is_moved_there() {
+        let (stand, base) = Stand::start(Duration::ZERO).await;
+        let share = share(&base, LONG);
+        let batch = |first: u64| Once::Batch(&NOTES, FOLDERS, first);
+        assert!(made(share.create(batch(1), b"1".to_vec(), None).await));
+        let moves = || stand.asked(|asked| asked.starts_with("MOVE "));
+        for first in [101, 201, 10_201, 10_202] {
+            let before = moves();
+            assert!(made(share.create(batch(first), b"x".to_vec(), None).await));
+            assert_eq!(moves() - before, 2, "to {}", batch(first).key());
+            assert!(stand.has(&batch(first).key()));
+        }
+    }
+
+    /// The first key after another, folder by folder: across an empty folder,
+    /// past the end of one, and past what is not a name efema writes.
+    #[tokio::test]
+    async fn a_listing_looks_into_as_few_folders_as_tell() {
+        let (stand, base) = Stand::start(Duration::ZERO).await;
+        let share = share(&base, LONG);
+        let key = |first: u64| Once::Batch(&NOTES, FOLDERS, first).key();
+        for first in [1, 2, 60, 150, 20_000] {
+            assert!(made(share.create(Once::Batch(&NOTES, FOLDERS, first), b"x".to_vec(), None).await));
+        }
+        // A folder made for a batch that never came, and what a system that
+        // shows the share to people leaves behind.
+        share.make(parent(&key(20_100)).unwrap()).await.unwrap();
+        for stray in [".DS_Store", "99999999999999/@eaDir", "99999999999999/97/Thumbs.db"] {
+            stand.things.lock().unwrap().insert(format!("notes/{ID}/b/{stray}"), None);
+        }
+        let batches = format!("notes/{ID}/b/");
+        let first_after = async |after: Option<u64>| {
+            let before = stand.asked(|asked| asked.starts_with("PROPFIND "));
+            let after = after.map(key);
+            let found = share.list(&batches, Layout::Folders.depth(), after.as_deref(), Some(1)).await.unwrap().pop();
+            (found, stand.asked(|asked| asked.starts_with("PROPFIND ")) - before)
+        };
+        assert_eq!(first_after(None).await, (Some(key(20_000)), 5), "the newest, behind an empty folder");
+        assert_eq!(first_after(Some(20_000)).await, (Some(key(150)), 6));
+        assert_eq!(first_after(Some(150)).await, (Some(key(60)), 5));
+        assert_eq!(first_after(Some(60)).await, (Some(key(2)), 4));
+        assert_eq!(first_after(Some(2)).await, (Some(key(1)), 4));
+        assert_eq!(first_after(Some(1)).await.0, None);
+        assert_eq!(
+            share.list(&batches, Layout::Folders.depth(), None, None).await.unwrap(),
+            [20_000, 150, 60, 2, 1].map(key)
+        );
+        assert_eq!(share.list("notes/none/b/", 4, None, Some(1)).await.unwrap(), Vec::<String>::new());
     }
 }

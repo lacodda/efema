@@ -16,7 +16,8 @@ may change. The pages linked from each part give the bytes.
 | A sealed blob and a lock, of `lacodda-seal` | <!-- SEAL -->1 | the second byte of each | [Sealing](/efema/concepts/sealing/#a-sealed-entry) |
 | An entry: what a sealed entry holds | <!-- ENTRY -->2 | the first byte inside the seal; the codec, the third part of it, has numbers of its own | [Sealing](/efema/concepts/sealing/#a-sealed-entry) |
 | A key entry: the stream's key, locked, and the key's seal over the lock | <!-- KEY_ENTRY -->1 | the domains `efema/stream-key/v1` and `efema/key-entry/v1` | [Sealing](/efema/concepts/sealing/#a-key-entry) |
-| A stream in a bucket or on a share | <!-- LAYOUT -->1 | the stream's record, `format` | [A stream in a bucket or on a share](/efema/reference/bucket/) |
+| A stream in a bucket | <!-- LAYOUT -->1 | the stream's record, `format` | [A stream in a bucket or on a share](/efema/reference/bucket/) |
+| A stream on a WebDAV share | <!-- SHARE_LAYOUT -->2 | the stream's record, `format`; `1` in a stream made before efema 0.15, which stays in it | [On a WebDAV share](/efema/reference/bucket/#on-a-webdav-share) |
 | An invitation: the line one device gives another | <!-- INVITE -->1 | the number after `EFEMA:`; the domain `efema/invite/v1` | [Invitation](/efema/reference/invitation/) |
 
 Entry format `1` was efema 0.2's. Its number stays taken: an entry in it does
@@ -32,8 +33,6 @@ Only what a reader of the same version passes over:
 - **a refusal**, under a new `code`. A client keeps codes it does not know.
 - **a codec**, under a new number. A reader that meets one it does not know
   stops in front of the entry, as below.
-- **how a client takes a place on a share**: the objects are the same, and a
-  reader sees nothing of [what came before them](/efema/reference/bucket/#why-the-claims).
 - **a kind of place in an invitation**, under a new number. A reader that does
   not know it says the invitation is newer than it reads.
 

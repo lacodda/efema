@@ -588,7 +588,7 @@ async fn a_stream_in_a_newer_layout_is_named_and_not_read() {
     assert!(newer.swapped(), "the proxy changed nothing");
     let error = Error::from(read);
     assert!(matches!(&error, Error::NewerFormat { seq: None, part: efema::Part::Layout, version: 2, .. }), "{error:?}");
-    assert!(error.to_string().contains("is in bucket layout 2, newer than this library reads"), "{error}");
+    assert!(error.to_string().contains("is in layout 2, newer than this library reads"), "{error}");
 }
 
 /// Credentials the bucket lets read and not write: the device reads the

@@ -16,7 +16,7 @@ use efema_proto::{AccessKey, Cursor, Epoch, Hash, StreamId, StreamName, chain};
 use lacodda_seal::{Key, LockedKey};
 
 use crate::envelope::{self, Compression, KEY_CONTEXT, KeyEntry, Opened};
-use crate::store::layout::{self, Record, Stored};
+use crate::store::layout::{self, Laid, Layout, Once, Record, Stored, Summary};
 use crate::{DeviceId, Invite};
 
 /// One case: its fields in the order the file gives them.
@@ -120,7 +120,7 @@ where
     assert_eq!(&wire::decode::<T>(&bytes).expect("decodes"), message);
 }
 
-const SECTIONS: [&str; 20] = [
+const SECTIONS: [&str; 22] = [
     "access",
     "batch-key",
     "bucket-batch",
@@ -141,6 +141,8 @@ const SECTIONS: [&str; 20] = [
     "link",
     "locked",
     "sealed",
+    "share-batch",
+    "share-keys",
 ];
 
 #[test]
@@ -358,36 +360,68 @@ fn key_entries() {
     }
 }
 
+/// The batch a case describes, stored.
+fn stored(case: &Case) -> Stored {
+    Stored {
+        first: case.num("first"),
+        previous: hash(case.get("previous")),
+        batch: Batch { epoch: case.epoch(), entries: case.entries(), stream: None, first: None },
+    }
+}
+
 #[test]
 fn a_bucket() {
     for case in cases("bucket-keys") {
         let name: StreamName = case.get("name").parse().expect("a name");
         let id = StreamId::from_bytes(case.array("id"));
+        let of = Laid { id, layout: Layout::Flat };
         let (batch_key, first) = (hash(case.get("batch_key")), case.num("first"));
         assert_eq!(layout::PROBE, case.get("probe"));
         assert_eq!(layout::record(&name), case.get("record"));
-        assert_eq!(layout::batch(&name, id, first), case.get("batch"));
+        assert_eq!(layout::batch(&name, of, first), case.get("batch"));
         assert_eq!(layout::offer(&name, id, &batch_key, first), case.get("offer"));
-        assert_eq!(layout::first_of(case.get("batch"), &layout::batches(&name, id)), Some(first));
+        assert_eq!(layout::first_of(case.get("batch"), &layout::batches(&name, id), of.layout), Some(first));
         assert_eq!(layout::offered_at(case.get("offer"), &layout::offers(&name, id, &batch_key)), Some(first));
-        assert_eq!(layout::claim(case.get("batch"), case.num("claims")), case.get("claim"));
     }
+    let mut formats = Vec::new();
     for case in cases("bucket-record") {
-        assert_eq!(case.num::<u32>("format"), layout::FORMAT);
-        same_cbor(&case, &Record { id: StreamId::from_bytes(case.array("id")), format: case.num("format") });
+        let format = case.num("format");
+        assert_eq!(Layout::numbered(format).expect("a layout this reads").number(), format);
+        same_cbor(&case, &Record { id: StreamId::from_bytes(case.array("id")), format });
+        formats.push(format);
     }
+    assert_eq!(formats, [Layout::Flat.number(), Layout::Folders.number()]);
     for case in cases("bucket-batch") {
-        let stored = Stored {
-            first: case.num("first"),
-            previous: hash(case.get("previous")),
-            batch: Batch { epoch: case.epoch(), entries: case.entries(), stream: None, first: None },
-        };
+        let stored = stored(&case);
         same_cbor(&case, &stored);
+        assert_eq!(stored.encode(Layout::Flat), case.bytes("cbor"));
         let headers = stored.summary().headers();
         let header = |name: &str| headers.iter().find(|(n, _)| n == name).map(|(_, v)| v.as_str()).unwrap();
         assert_eq!(header("x-amz-meta-efema-last"), case.get("last"));
         assert_eq!(header("x-amz-meta-efema-epoch"), case.get("epoch"));
         assert_eq!(header("x-amz-meta-efema-link"), case.get("link"));
         assert_eq!(header("x-amz-meta-efema-key"), case.get("key"));
+    }
+}
+
+#[test]
+fn a_share() {
+    for case in cases("share-keys") {
+        let name: StreamName = case.get("name").parse().expect("a name");
+        let of = Laid { id: StreamId::from_bytes(case.array("id")), layout: Layout::Folders };
+        let (first, claims) = (case.num("first"), case.num("claims"));
+        assert_eq!(layout::batch(&name, of, first), case.get("batch"));
+        assert_eq!(layout::first_of(case.get("batch"), &layout::batches(&name, of.id), of.layout), Some(first));
+        assert_eq!(Once::Record(&name).claim(claims), case.get("record_claim"));
+        assert_eq!(Once::Batch(&name, of, first).claim(claims), case.get("batch_claim"));
+    }
+    for case in cases("share-batch") {
+        let (stored, body) = (stored(&case), case.bytes("cbor"));
+        assert_eq!(stored.encode(Layout::Folders), body);
+        assert_eq!(Stored::decode(&body, Layout::Folders).expect("reads"), stored);
+        let summary = Summary::of_start(&body).expect("starts with its summary");
+        assert_eq!(summary, stored.summary());
+        assert_eq!((summary.first, summary.last, summary.epoch), (stored.first, case.num("last"), case.epoch()));
+        assert_eq!((summary.link, summary.key), (hash(case.get("link")), hash(case.get("key"))));
     }
 }

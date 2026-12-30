@@ -4,7 +4,8 @@ is what they are.
 This is an implementation of efema's formats apart from the Rust code, written
 from the documentation: the access key's digest, the hash chain, the batch
 key, the cursor, the CBOR messages, lacodda-seal's sealed blob and lock, an
-entry and a key entry, the layout of a stream in a bucket, and an invitation. Hashes come
+entry and a key entry, the layouts of a stream in a bucket and on a share, and an
+invitation. Hashes come
 from Python's hashlib; Argon2id and ChaCha20-Poly1305 from the `cryptography`
 package (OpenSSL); HChaCha20, CBOR and the zstd frames are written out below.
 The tests of the efema crate read every case back, and check that the Rust
@@ -224,7 +225,7 @@ class Vectors:
 
 HEADER = [
     "# efema's format vectors: protocol 1, lacodda-seal format 1, entry format 2,",
-    "# bucket layout 1, invitation 1. The pages these cases follow are at",
+    "# bucket layout 1, share layout 2, invitation 1. The pages these cases follow are at",
     "# https://lacodda.github.io/efema/reference/format/",
     "#",
     "# A section is one part of the format; its comment names the fields. A blank",
@@ -457,12 +458,10 @@ def build():
     v.section(
         "bucket-keys",
         "name: a stream's name, text. id: its identity. batch_key: a batch key. first: a position.",
-        "probe, record, batch, offer: the objects' keys, text. claims: on a share, how many claims",
-        "came before this one on the batch's key; claim: this one, text.",
+        "probe, record, batch, offer: the objects' keys, text.",
     )
-    for name, first, claims in (("notes", 1, 0), ("notes", 10, 1), ("a.b-c_d", 18446744073709551615, 12)):
+    for name, first in (("notes", 1), ("notes", 10), ("a.b-c_d", 18446744073709551615)):
         key = batch_key(1, [b"x"])
-        batch = f"{name}/{STREAM.hex()}/b/{from_nines(first)}"
         v.case(
             ("name", name),
             ("id", STREAM),
@@ -470,14 +469,31 @@ def build():
             ("first", first),
             ("probe", ".efema-probe"),
             ("record", f"{name}/stream"),
-            ("batch", batch),
+            ("batch", f"{name}/{STREAM.hex()}/b/{from_nines(first)}"),
             ("offer", f"{name}/{STREAM.hex()}/o/{key.hex()}/{first:020d}"),
+        )
+
+    v.section(
+        "share-keys",
+        "name: a stream's name, text. id: its identity. first: a position. batch: the batch's key in",
+        "layout 2, text. claims: how many claims came before; record_claim, batch_claim: the claim",
+        "after those on the stream's record and on the batch, text.",
+    )
+    for name, first, claims in (("notes", 1, 0), ("notes", 1234567, 1), ("a.b-c_d", 18446744073709551615, 12)):
+        nines = from_nines(first)
+        v.case(
+            ("name", name),
+            ("id", STREAM),
+            ("first", first),
+            ("batch", f"{name}/{STREAM.hex()}/b/{nines[:14]}/{nines[14:16]}/{nines[16:18]}/{nines[18:]}"),
             ("claims", claims),
-            ("claim", f".efema-claims/{sha256(batch.encode()).hex()[:32]}-{claims}"),
+            ("record_claim", f"{name}/c/{claims}"),
+            ("batch_claim", f"{name}/{STREAM.hex()}/c/{nines}-{claims}"),
         )
 
     v.section("bucket-record", "id: the stream's identity. format: the layout, a number. cbor: the record.")
-    v.case(("id", STREAM), ("format", 1), ("cbor", cbor({0: STREAM, 1: 1})))
+    for layout in (1, 2):
+        v.case(("id", STREAM), ("format", layout), ("cbor", cbor({0: STREAM, 1: layout})))
 
     v.section(
         "bucket-batch",
@@ -498,6 +514,29 @@ def build():
             ("last", first + len(data) - 1),
             ("link", last_link.hex()),
             ("key", batch_key(epoch, data).hex()),
+        )
+
+    v.section(
+        "share-batch",
+        "first: a number. previous: the link before the batch. epoch: a number. entry: its",
+        "entries. cbor: the batch as layout 2 stores it. last, a number, link and key: the rest of",
+        "the summary it starts with.",
+    )
+    for first, previous, epoch, data in ((1, genesis(STREAM), 1, [b"hello", b""]), (3, links[1], 2, [bytes(range(200))])):
+        last_link = previous
+        for i, d in enumerate(data):
+            last_link = link(last_link, first + i, epoch, d)
+        last, key = first + len(data) - 1, batch_key(epoch, data)
+        summary = {0: first, 1: last, 2: epoch, 3: last_link, 4: key}
+        v.case(
+            ("first", first),
+            ("previous", previous),
+            ("epoch", epoch),
+            *(("entry", d) for d in data),
+            ("cbor", cbor({0: summary, 1: previous, 2: {0: epoch, 1: data}})),
+            ("last", last),
+            ("link", last_link),
+            ("key", key),
         )
 
     v.section(

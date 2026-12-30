@@ -78,7 +78,8 @@ fn the_format_page_gives_each_part_at_the_version_the_code_reads() {
         ("SEAL", "crates/lacodda-seal/src/lib.rs", "const VERSION: u8 = 1;", 1),
         ("ENTRY", "crates/efema/src/envelope.rs", "const FORMAT: u8 = 2;", 2),
         ("KEY_ENTRY", "crates/efema/src/envelope.rs", "b\"efema/key-entry/v1\"", 1),
-        ("LAYOUT", "crates/efema/src/store/layout.rs", "pub(crate) const FORMAT: u32 = 1;", 1),
+        ("LAYOUT", "crates/efema/src/store/layout.rs", "Self::Flat => 1,", 1),
+        ("SHARE_LAYOUT", "crates/efema/src/store/layout.rs", "Self::Folders => 2,", 2),
         ("INVITE", "crates/efema/src/invite.rs", "const VERSION: u32 = 1;", 1),
     ] {
         assert!(read(source).contains(code), "`{code}` moved in {source}");
@@ -91,7 +92,7 @@ fn the_format_page_gives_each_part_at_the_version_the_code_reads() {
     let vectors = read("docs/public/format-vectors.txt");
     assert!(
         vectors.starts_with(
-            "# efema's format vectors: protocol 1, lacodda-seal format 1, entry format 2,\n# bucket layout 1, invitation 1."
+            "# efema's format vectors: protocol 1, lacodda-seal format 1, entry format 2,\n# bucket layout 1, share layout 2, invitation 1."
         ),
         "the vectors name other versions than the page"
     );

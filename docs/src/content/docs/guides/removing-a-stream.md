@@ -84,12 +84,6 @@ folder of its own. Stop its devices and delete `<prefix>/<stream>/` with the
 service's own tools ([the layout](/efema/reference/bucket/)). Devices that come
 back see what they see on a relay.
 
-On a share, a new stream under the old name takes a few seconds more to begin:
-its record's place was [claimed](/efema/reference/bucket/#on-a-webdav-share)
-once, and the first device waits for whoever claimed it. Delete
-`.efema-claims/` as well, while no device writes to the share, and it begins at
-once.
-
 ## Related
 
 - [`streams`](/efema/reference/streams/#remove) - the command.

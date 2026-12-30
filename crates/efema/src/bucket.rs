@@ -21,7 +21,7 @@ use reqwest::{Method, StatusCode};
 
 use crate::http::Http;
 use crate::relay::{InvalidUrl, address};
-use crate::store::layout::Summary;
+use crate::store::layout::{Layout, Once, Summary};
 use crate::store::{self, Answer, Created, Glance, Object, Store, Streams, problem, xml};
 use crate::transport::{Transport, TransportError};
 pub use credentials::{Credentials, CredentialsProvider};
@@ -433,44 +433,14 @@ impl S3 {
             );
         }
     }
-}
 
-impl Store for S3 {
-    const NAME: &'static str = "bucket";
-    const CONDITION: &'static str = "If-None-Match";
-
-    fn base(&self) -> String {
-        let prefix = self.prefix.trim_end_matches('/');
-        if prefix.is_empty() {
-            format!("{}{}", self.origin, self.path)
-        } else {
-            format!("{}{}/{prefix}", self.origin, self.path)
-        }
-    }
-
-    async fn get(&self, key: &str) -> Result<Option<Object>, TransportError> {
-        Ok(self.object(Method::GET, key).await?.map(|answer| Object { body: answer.body, kept: Some(answer.headers) }))
-    }
-
-    /// The batch's summary from its object's metadata - a `HEAD`.
-    async fn glance(&self, key: &str, first: u64) -> Result<Glance, TransportError> {
-        let Some(answer) = self.object(Method::HEAD, key).await? else {
-            return Ok(Glance::Missing);
-        };
-        let summary = Summary::from_headers(first, |name| answer.header(name)).ok_or_else(|| {
-            self.not_protocol(format!("{key} is not a batch: its metadata does not say where it ends"))
-        })?;
-        Ok(Glance::Summary(summary))
-    }
-
-    async fn put(&self, key: &str, body: Vec<u8>) -> Result<(), TransportError> {
-        let answer = self.call(Method::PUT, Some(key), &[], Vec::new(), Some(body)).await?;
-        if answer.status.is_success() { Ok(()) } else { Err(self.refused(&answer)) }
-    }
-
-    /// A `PUT` with `If-None-Match: *`, the batch's summary in its metadata.
-    async fn create(&self, key: &str, body: Vec<u8>, summary: Option<Summary>) -> Result<Created, TransportError> {
-        let mut headers = summary.map(|summary| summary.headers()).unwrap_or_default();
+    /// A `PUT` with `If-None-Match: *`, and `headers`.
+    async fn create_with(
+        &self,
+        key: &str,
+        body: Vec<u8>,
+        mut headers: Vec<(String, String)>,
+    ) -> Result<Created, TransportError> {
         headers.push(("if-none-match".to_string(), "*".to_string()));
         for attempt in 1..=CONFLICTS {
             let answer = self.call(Method::PUT, Some(key), &[], headers.clone(), Some(body.clone())).await?;
@@ -487,6 +457,55 @@ impl Store for S3 {
             problem(ProblemCode::RateLimited, format!("{key} was being created by someone else {CONFLICTS} times"));
         Err(TransportError::Refused { at: self.base(), problem: Box::new(refusal) })
     }
+}
+
+impl Store for S3 {
+    const NAME: &'static str = "bucket";
+    const CONDITION: &'static str = "If-None-Match";
+    const LAYOUT: Layout = Layout::Flat;
+
+    fn base(&self) -> String {
+        let prefix = self.prefix.trim_end_matches('/');
+        if prefix.is_empty() {
+            format!("{}{}", self.origin, self.path)
+        } else {
+            format!("{}{}/{prefix}", self.origin, self.path)
+        }
+    }
+
+    async fn get(&self, key: &str) -> Result<Option<Object>, TransportError> {
+        Ok(self.object(Method::GET, key).await?.map(|answer| Object { body: answer.body, kept: Some(answer.headers) }))
+    }
+
+    /// The batch's summary from its object's metadata - a `HEAD`.
+    async fn glance(&self, key: &str, _layout: Layout, first: u64) -> Result<Glance, TransportError> {
+        let Some(answer) = self.object(Method::HEAD, key).await? else {
+            return Ok(Glance::Missing);
+        };
+        let summary = Summary::from_headers(first, |name| answer.header(name)).ok_or_else(|| {
+            self.not_protocol(format!("{key} is not a batch: its metadata does not say where it ends"))
+        })?;
+        Ok(Glance::Summary(summary))
+    }
+
+    async fn offer(&self, key: &str) -> Result<(), TransportError> {
+        let answer = self.call(Method::PUT, Some(key), &[], Vec::new(), Some(Vec::new())).await?;
+        if answer.status.is_success() { Ok(()) } else { Err(self.refused(&answer)) }
+    }
+
+    /// The batch's summary goes into its metadata.
+    async fn create(
+        &self,
+        object: Once<'_>,
+        body: Vec<u8>,
+        summary: Option<Summary>,
+    ) -> Result<Created, TransportError> {
+        self.create_with(&object.key(), body, summary.map(|summary| summary.headers()).unwrap_or_default()).await
+    }
+
+    async fn create_bare(&self, key: &str, body: Vec<u8>) -> Result<Created, TransportError> {
+        self.create_with(key, body, Vec::new()).await
+    }
 
     /// `ListObjectsV2`. Keys here are below the bucket's own prefix, which
     /// the listing adds and takes away.
@@ -495,7 +514,13 @@ impl Store for S3 {
     /// after a pause, and again, until the object is whole; skipping the key
     /// instead could miss a batch's offer, and so write the batch twice. One
     /// that stays is no layout of efema's.
-    async fn list(&self, prefix: &str, after: Option<&str>, max: Option<usize>) -> Result<Vec<String>, TransportError> {
+    async fn list(
+        &self,
+        prefix: &str,
+        _depth: usize,
+        after: Option<&str>,
+        max: Option<usize>,
+    ) -> Result<Vec<String>, TransportError> {
         for attempt in 1..=HALF_MADE {
             let keys = self.listing(prefix, after, max).await?;
             let Some(half) = keys.iter().find(|key| half_made(key)) else {
@@ -592,16 +617,16 @@ mod tests {
     async fn a_listing_that_caught_an_object_half_made_is_read_again() {
         use std::sync::atomic::Ordering;
         let (bucket, asked) = listing(&["s/1/o/k/7/", "s/1/o/k/7/", "s/1/o/k/7"]).await;
-        assert_eq!(bucket.0.store.list("s/1/o/k/", None, None).await.unwrap(), ["s/1/o/k/7"]);
+        assert_eq!(bucket.0.store.list("s/1/o/k/", 1, None, None).await.unwrap(), ["s/1/o/k/7"]);
         assert_eq!(asked.load(Ordering::SeqCst), 3);
 
         let (bucket, asked) = listing(&["s/1/o/k/.7.sgwtmp.1796918999544543316", "s/1/o/k/7"]).await;
-        assert_eq!(bucket.0.store.list("s/1/o/k/", None, None).await.unwrap(), ["s/1/o/k/7"]);
+        assert_eq!(bucket.0.store.list("s/1/o/k/", 1, None, None).await.unwrap(), ["s/1/o/k/7"]);
         assert_eq!(asked.load(Ordering::SeqCst), 2);
 
         // One that stays is not taken for an object, nor left out.
         let (bucket, asked) = listing(&["s/1/o/k/7/"]).await;
-        let refused = bucket.0.store.list("s/1/o/k/", None, Some(1)).await.unwrap_err();
+        let refused = bucket.0.store.list("s/1/o/k/", 1, None, Some(1)).await.unwrap_err();
         assert!(
             matches!(&refused, TransportError::NotProtocol { reason, .. } if reason.contains("s/1/o/k/7/")),
             "{refused}"
