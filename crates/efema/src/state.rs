@@ -438,7 +438,7 @@ impl State {
             }
             tx.commit()
         })();
-        result.map_err(|source| match source.sqlite_error().map(|e| e.extended_code) {
+        result.map_err(|source| match source.sqlite_error().map(|e| e.extended_code.get()) {
             // No such incarnation here: the app forgot the stream since the
             // client opened it.
             Some(rusqlite::ffi::SQLITE_CONSTRAINT_FOREIGNKEY) => Error::StreamGone { stream: stream.clone() },

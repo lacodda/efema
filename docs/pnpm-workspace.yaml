@@ -5,18 +5,20 @@ onlyBuiltDependencies:
   - esbuild
   - sharp
 
-# Advisories accepted on purpose, each with the reason next to it. The site's
-# audit (.github/workflows/docs-audit.yml) fails on any other.
-auditConfig:
-  ignoreGhsas:
-    # postcss-selector-parser 6.x, reached through expressive-code ->
-    # postcss-nested: quadratic parsing of a long flat selector. Only a parser
-    # of untrusted selectors in a request path is exposed; the site parses its
-    # own CSS at build time. The fix is in 7.x, which postcss-nested 6 does not
-    # take - drop this line when expressive-code moves on.
-    - GHSA-rj75-hqrm-r3gf
-
 # Before a script runs, pnpm holds node_modules to the lockfile and installs
 # what has fallen behind it: a gate run against older packages than the lock
 # names passes for something other than what ships.
 verifyDepsBeforeRun: install
+
+# css-what below 8.1.0 carries three advisories (GHSA-4x64-245j-54h4,
+# GHSA-2xp8-p559-r942, GHSA-9j36-46c5-8qff), and svgo 4.1 - astro's, for the
+# site's icons - still asks for ^7. Version 8 has the same API and is ESM, as
+# its users here are. Drop this once svgo asks for 8 itself.
+#
+# domutils below 4.1.0 carries six more (GHSA-42h4-gpjh-8xhf,
+# GHSA-67qx-9g9r-35qr, GHSA-qx47-vpjg-465w, GHSA-f3vc-4w2g-4762,
+# GHSA-5pwf-qwq7-cwxj, GHSA-pvqx-4ghw-x6gp), and css-select 6 - svgo's -
+# asks for ^3. Drop this once svgo takes css-select 7, which asks for 4.
+overrides:
+  css-what: ^8.1.0
+  domutils: ^4.1.0
