@@ -44,6 +44,12 @@ const PROPFIND: &str =
 /// included: deeper than any key efema writes.
 const DEPTH: usize = 16;
 
+/// How long a connection is kept for the next request: less than the five
+/// seconds after which Apache hangs up on a quiet one. A wait looks at a
+/// share that often as well ([`WebDav::POLL`]), and a look sent just as the
+/// server hangs up is never answered.
+const KEPT: Duration = Duration::from_secs(4);
+
 /// How many times a request refused with `423` is sent again.
 const LOCKED_TRIES: u32 = 10;
 
@@ -143,7 +149,7 @@ impl WebDav {
         }
         // The login goes with every request: an answer that sends one
         // elsewhere is not followed there.
-        let http = Http::new(|client| client.redirect(reqwest::redirect::Policy::none()))
+        let http = Http::new(|client| client.redirect(reqwest::redirect::Policy::none()).pool_idle_timeout(KEPT))
             .map_err(|e| InvalidUrl::new(url, WHAT, &e.to_string()))?;
         Ok(Self(Arc::new(Streams::new(Share {
             base: parsed.as_str().trim_end_matches('/').to_string(),
@@ -581,6 +587,40 @@ mod tests {
         ] {
             assert!(WebDav::new(url, user, "pw").is_err(), "{url} as {user:?} is taken");
         }
+    }
+
+    #[tokio::test]
+    async fn a_connection_is_let_go_before_the_server_hangs_up() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        assert!(KEPT < WebDav::POLL);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let share = WebDav::new(&format!("http://{}/dav", listener.local_addr().unwrap()), "me", "pw").unwrap();
+        let connections = Arc::new(AtomicUsize::new(0));
+        let counted = connections.clone();
+        tokio::spawn(async move {
+            loop {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                counted.fetch_add(1, Ordering::SeqCst);
+                tokio::spawn(async move {
+                    // Every request comes in one piece, and nothing is there.
+                    let mut request = [0; 4096];
+                    while stream.read(&mut request).await.is_ok_and(|read| read > 0) {
+                        stream.write_all(b"HTTP/1.1 404 Not Found\r\ncontent-length: 0\r\n\r\n").await.unwrap();
+                    }
+                });
+            }
+        });
+        let look = async || assert!(share.0.store.get("notes/stream").await.unwrap().is_none());
+        look().await;
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        look().await;
+        assert_eq!(connections.load(Ordering::SeqCst), 1);
+        tokio::time::sleep(KEPT + Duration::from_millis(100)).await;
+        look().await;
+        assert_eq!(connections.load(Ordering::SeqCst), 2);
     }
 
     #[test]
