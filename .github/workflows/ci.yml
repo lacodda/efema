@@ -4,24 +4,61 @@ on:
   push:
     branches: [main]
   pull_request:
+  # Once a day, macOS and iOS with it.
+  schedule:
+    - cron: '23 5 * * *'
+  workflow_dispatch:
 
 env:
   CARGO_TERM_COLOR: always
 
+# A pull request is checked as it is now. A commit on main is checked to the end
+# whatever comes after it: it may be a release, and the daily run is not to be
+# cut short by a push.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ci-${{ github.event_name }}-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
   cancel-in-progress: true
 
 jobs:
+  # Whether this run takes machines with macOS. They are few, and the release of
+  # 0.14.0 waited an hour for one: they take a release - the commit whose number
+  # has no tag yet - the daily run, and whoever asks.
+  plan:
+    name: plan
+    runs-on: ubuntu-latest
+    outputs:
+      apple: ${{ steps.plan.outputs.apple }}
+      os: ${{ steps.plan.outputs.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Which systems
+        id: plan
+        env:
+          EVENT: ${{ github.event_name }}
+        run: |
+          version="$(cargo metadata --no-deps --format-version 1 | jq -er '.packages[] | select(.name == "efema-server") | .version')"
+          # Asked for apart from the test of it: GitHub not answering is not
+          # the same as a tag that is not there.
+          tag="$(git ls-remote --tags origin "refs/tags/v$version")"
+          if [ "$EVENT" = schedule ] || [ "$EVENT" = workflow_dispatch ] || [ -z "$tag" ]; then
+            echo 'apple=true' >> "$GITHUB_OUTPUT"
+            echo 'os=["ubuntu-latest", "windows-latest", "macos-latest"]' >> "$GITHUB_OUTPUT"
+          else
+            echo "v$version is out: Linux and Windows"
+            echo 'apple=false' >> "$GITHUB_OUTPUT"
+            echo 'os=["ubuntu-latest", "windows-latest"]' >> "$GITHUB_OUTPUT"
+          fi
+
   # Not filtered by path: tests/release_consistency.rs reads the documentation
   # pages, so a change under docs/ can break the Rust gate.
   check:
     name: ${{ matrix.os }}
+    needs: plan
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        os: ${{ fromJSON(needs.plan.outputs.os) }}
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
@@ -201,38 +238,31 @@ jobs:
           grep -q '^test result: ok. 1 passed' "$RUNNER_TEMP/ran-out.log"
 
   # The client on the phones apps ship to: built and linked for the hardware,
-  # with nothing switched off. No runner has one to run it on; the two jobs
-  # after this one run it on what stands in for them.
+  # with nothing switched off. No runner has one to run it on; the job after
+  # this one runs it on what stands in for it. The iPhone's half is in the job
+  # `ios`, on the machine that runs the simulator.
   mobile:
-    name: mobile (${{ matrix.target }})
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - target: aarch64-linux-android
-            os: ubuntu-latest
-          - target: aarch64-apple-ios
-            os: macos-latest
+    name: mobile (aarch64-linux-android)
+    runs-on: ubuntu-latest
+    env:
+      TARGET: aarch64-linux-android
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy
-          targets: ${{ matrix.target }}
+          targets: ${{ env.TARGET }}
       - uses: Swatinem/rust-cache@v2
       - uses: ./.github/actions/android
-        if: runner.os == 'Linux'
         with:
-          target: ${{ matrix.target }}
+          target: ${{ env.TARGET }}
       - name: Lint
-        run: cargo clippy -p efema-proto -p lacodda-seal -p efema -p phone-check --target ${{ matrix.target }} -- -D warnings
+        run: cargo clippy -p efema-proto -p lacodda-seal -p efema -p phone-check --target "$TARGET" -- -D warnings
       # A library an app loads: what a missing symbol would fail.
       - name: Link
-        run: cargo build -p phone-check --lib --target ${{ matrix.target }}
-      # `efema::android` is in the documentation of this target alone.
+        run: cargo build -p phone-check --lib --target "$TARGET"
       - name: API docs
-        run: cargo doc -p efema --no-deps --target ${{ matrix.target }}
+        run: cargo doc -p efema --no-deps --target "$TARGET"
         env:
           RUSTDOCFLAGS: -D warnings
 
@@ -290,22 +320,31 @@ jobs:
             cargo "+$MSRV" test --target "$TARGET" -p efema --lib -- --skip the_reference_page
             bash examples/phone-check/android/check.sh
 
-  # The client on iOS, in a simulator: the same tests and the same check,
-  # with the authority put into the simulator's keychain. iOS is asked about
-  # a certificate without the app's help, so there is no app to build.
+  # The client on iOS: built and linked for the hardware, as `mobile` does for
+  # Android, then run in a simulator - the same tests and the same check, with
+  # the authority put into the simulator's keychain. iOS is asked about a
+  # certificate without the app's help, so there is no app to build.
   ios:
-    name: ios (simulator)
+    name: ios
+    needs: plan
+    if: needs.plan.outputs.apple == 'true'
     runs-on: macos-latest
     timeout-minutes: 45
     env:
+      DEVICE: aarch64-apple-ios
       TARGET: aarch64-apple-ios-sim
       CARGO_TARGET_AARCH64_APPLE_IOS_SIM_RUNNER: xcrun simctl spawn booted
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: ${{ env.TARGET }}
+          components: clippy
+          targets: ${{ env.DEVICE }}, ${{ env.TARGET }}
       - uses: Swatinem/rust-cache@v2
+      - name: Lint for the hardware
+        run: cargo clippy -p efema-proto -p lacodda-seal -p efema -p phone-check --target "$DEVICE" -- -D warnings
+      - name: Link for the hardware
+        run: cargo build -p phone-check --lib --target "$DEVICE"
       - name: Build the tests
         run: |
           bash .github/actions/phone/tests.sh "$TARGET" --no-run
@@ -378,6 +417,7 @@ jobs:
     name: ci
     if: always()
     needs:
+      - plan
       - check
       - first-sync
       - bucket
