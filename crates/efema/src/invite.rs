@@ -429,6 +429,16 @@ mod tests {
         }
     }
 
+    /// A letter too many carries no whole byte, so the bytes read and their
+    /// check are right: only the count of letters tells.
+    #[test]
+    fn a_letter_too_many_is_damaged_whatever_the_length() {
+        for name in ["n", "no", "not", "note", "notes"] {
+            let line = Invite::to_relay(name.parse().unwrap(), "https://sync.example.com", key()).expose();
+            assert_eq!(format!("{line}A").parse::<Invite>(), Err(InviteError::Damaged), "{line}");
+        }
+    }
+
     #[test]
     fn a_letter_gone_wrong_is_damaged_wherever_it_is() {
         let line = each()[0].expose();
