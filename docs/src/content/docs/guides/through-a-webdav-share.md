@@ -227,6 +227,10 @@ new:
 | 10 000 | 4.1 KB | 4.5 ms |
 | 100 000 | 6.6 KB | 4.5 ms |
 
+What counts is how long the server takes for one request: a start is six of
+them. ownCloud, on the same kind of machine, takes 0.3 to 0.4 s for it,
+at any length as well.
+
 A stream that an older release began keeps its batches in one folder, and that
 folder is listed whole: 27.6 MB at 100 000 batches. Moved to another place with
 [a copy](/efema/guides/moving-a-stream/), it is laid out the new way there.

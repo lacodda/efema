@@ -94,7 +94,7 @@ efema_bytes{space="home"} 48900
 efema_keys{space="home"} 3
 efema_last_write_seconds{space="home"} 1791970785
 efema_last_use_seconds{space="home"} 1791970789
-efema_info{version="0.14.0"} 1
+efema_info{version="0.15.0"} 1
 ```
 
 Counts and times in the text format Prometheus reads: when the relay started,

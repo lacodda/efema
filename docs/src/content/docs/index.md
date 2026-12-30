@@ -75,25 +75,30 @@ stand there as well: [Through a WebDAV share](/efema/guides/through-a-webdav-sha
 
 ## Status
 
-0.14.0 is the relay and the Rust client library,
+0.15.0 is the relay and the Rust client library,
 [`efema`](https://docs.rs/efema), for desktops, Android and iOS
-([On a phone](/efema/guides/on-a-phone/)), which syncs through a relay, through an S3
-bucket with nothing to run - checked against five S3 services
-([Without a server](/efema/guides/without-a-server/#services-checked)) -
-with credentials held for good, or handed out for an hour and replaced before
-they run out ([Temporary credentials](/efema/guides/temporary-credentials/)) -
-or through a folder on a WebDAV share ([Through a WebDAV share](/efema/guides/through-a-webdav-share/)),
-and moves a stream between them - or between relays - with every device going
-on from where it stood ([Moving a stream](/efema/guides/moving-a-stream/));
-and a relay safe to leave reachable behind an HTTPS proxy: access keys to spaces, that read or that write; limits per key,
-announced and followed; plain HTTP from outside refused. It installs with
-Homebrew, Scoop or one command and runs as a service on a Linux server
-([On a server](/efema/guides/on-a-server/)). Every entry is compressed and
-sealed on the device with a key the relay never has, kept there until the
-relay has it and written once however often a broken network sends it again;
-a connection gone silent is given up on in half a minute, a slow one is never
-cut. Each of those promises is shown by tests, not only stated. What a device
-writes is a contract, each part at a version of its own, with vectors a client
-in another language checks itself against ([Format](/efema/reference/format/));
-1.0 freezes it.
+([On a phone](/efema/guides/on-a-phone/)).
+
+- **Three places for a stream.** A relay; an S3 bucket, checked against
+  [five services](/efema/guides/without-a-server/#services-checked), with
+  credentials held for good or [handed out for an
+  hour](/efema/guides/temporary-credentials/); a folder on a
+  [WebDAV share](/efema/guides/through-a-webdav-share/), checked against four
+  servers. A stream [moves between them](/efema/guides/moving-a-stream/), and
+  every device goes on from where it stood.
+- **A device joins with one line** or a QR code
+  ([Adding a device](/efema/guides/adding-a-device/)).
+- **The relay is safe to leave reachable** behind an HTTPS proxy: access keys
+  to spaces, that read or that write, each held to announced limits. It
+  installs with Homebrew, Scoop or one command and runs as a service on a Linux
+  server ([On a server](/efema/guides/on-a-server/)).
+- **Nothing is sent unsealed, lost or written twice.** An entry waits on the
+  device until the place has it, however often a broken network sends it again.
+  A connection gone silent is given up on in half a minute, a slow one is never
+  cut. [Tests show](/efema/concepts/threat-model/#what-is-shown-not-claimed)
+  each of these.
+- **What a device writes is a contract**, each part at a version of its own,
+  with vectors a client in another language checks itself against
+  ([Format](/efema/reference/format/)). 1.0 freezes it.
+
 [Syncing an app](/efema/guides/syncing-an-app/) is where to start.

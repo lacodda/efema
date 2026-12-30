@@ -60,14 +60,31 @@ The same measurement in layout 2:
 A write takes 8.8 ms where it took 7.8: a request makes the folder of the offer
 before it is needed. The time does not grow with the stream in either layout.
 
+**Where a request is slow, a short stream pays for the long one.** Four listings
+are four requests, one after another. ownCloud Infinite Scale takes some 60 ms
+for each:
+
+| Batches in the stream | Layout 1 | Layout 2 |
+| --- | --- | --- |
+| 200 | 57 KB, 127 ms | 10 KB, 343 ms |
+| 1 000 | 268 KB, 155 ms | 12 KB, 329 ms |
+| 3 000 | 796 KB, 230 ms | 18 KB, 398 ms |
+
+That is once per start of the app: the device looks for the next batch by its
+name after that. Two tenths of a second at the start are worth not having a
+start that grows without end, and the format is the part that cannot be changed
+later. How a device finds its place at the start can be: see below.
+
 ## Alternatives
 
 - **A file that names the newest batch.** One more thing to write at each batch,
   and it can lag behind, so nobody can trust it without looking further. It
   would also be the one file every writer writes over.
-- **A device that remembers the head between runs.** It helps the device that has
-  been there and not the one that joins. It is in the decision as looking ahead
-  from a known batch, where it needs nothing kept.
+- **A device that remembers the newest batch between runs, instead of this.** It
+  helps the device that has been there and not the one that joins, or that was
+  away for a week. Beside this it is worth having - a start with nothing new
+  would be two requests rather than six - and it touches nothing on the share,
+  so it can come at any time.
 - **Asking the server to search** (`SEARCH`, `Depth: 0` with a filter). Optional
   in WebDAV, and Apache and rclone have neither.
 - **Folders of a thousand** (14, 3 and 3). One request less, and up to 250 KB in

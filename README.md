@@ -89,6 +89,10 @@ SEQ  EPOCH      SIZE  HASH
   that is down, the app closing. A batch sent again after a lost answer lands
   once. A device's cursor moves only when the app says it applied what it
   read.
+- **A device added by a line of text.** The place, the access and the
+  stream's name go into one
+  [invitation](https://lacodda.github.io/efema/guides/adding-a-device/), to
+  paste or to show as a QR code. The passphrase is never in it.
 - **Or no server at all.** An S3 bucket - Amazon's, a MinIO of your own, or
   another service that speaks S3 - or a folder on a WebDAV share takes the
   relay's place: the devices keep the stream there themselves, in the same
@@ -144,11 +148,12 @@ The model, sealing, the threat model, every command and the protocol:
 
 ## Status
 
-0.14.0 is the relay and the Rust client, for desktops, Android and iOS
+0.15.0 is the relay and the Rust client, for desktops, Android and iOS
 ([On a phone](https://lacodda.github.io/efema/guides/on-a-phone/)). It syncs
 through a relay, an S3 bucket - checked against five S3 services, with
-credentials held for good or handed out for an hour - or a WebDAV share, and
-moves a stream between them. The format is a contract checked against
+credentials held for good or handed out for an hour - or a WebDAV share -
+checked against four servers, Nextcloud and ownCloud among them - and moves a
+stream between them. The format is a contract checked against
 [vectors](https://lacodda.github.io/efema/reference/format/); 1.0 freezes it
 once two apps live on it.
 [CHANGELOG](https://github.com/lacodda/efema/blob/main/CHANGELOG.md).
