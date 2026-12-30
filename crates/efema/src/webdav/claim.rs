@@ -225,6 +225,22 @@ mod tests {
         go: Notify,
     }
 
+    impl Stop {
+        /// Waits for the request. A test that never sees it fails.
+        async fn reached(&self) {
+            tokio::time::timeout(ENOUGH, self.reached.notified()).await.expect("the request that is waited for");
+        }
+    }
+
+    /// Waits until `so`. A test where it never is fails.
+    async fn until(so: impl Fn() -> bool) {
+        let began = Instant::now();
+        while !so() {
+            assert!(began.elapsed() < ENOUGH, "it does not come to that");
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    }
+
     impl Stand {
         async fn start(gap: Duration) -> (Arc<Self>, String) {
             let stand = Arc::new(Self { gap, ..Self::default() });
@@ -390,6 +406,7 @@ mod tests {
     }
 
     const LONG: Duration = Duration::from_secs(600);
+    const ENOUGH: Duration = Duration::from_secs(10);
     const SHORT: Duration = Duration::from_millis(100);
 
     /// The stand is what it says it is: without the claims, both writers
@@ -402,7 +419,7 @@ mod tests {
             let share = share(&base, LONG);
             async move { share.create_bare(KEY, b"slow".to_vec()).await }
         });
-        stop.reached.notified().await;
+        stop.reached().await;
         assert!(made(share(&base, LONG).create_bare(KEY, b"quick".to_vec()).await));
         assert_eq!(stand.object(KEY).as_deref(), Some("quick"));
         stop.go.notify_one();
@@ -482,7 +499,7 @@ mod tests {
                 let share = share(&base, LONG);
                 async move { share.create(KEY, b"passed".to_vec(), None).await }
             });
-            stop.reached.notified().await;
+            stop.reached().await;
             assert!(made(share(&base, SHORT).create(KEY, b"next".to_vec(), None).await));
             stop.go.notify_one();
             assert!(!made(passed.await.unwrap()));
@@ -501,19 +518,17 @@ mod tests {
             let share = share(&base, LONG);
             async move { share.create(KEY, b"late".to_vec(), None).await }
         });
-        arrives.reached.notified().await;
+        arrives.reached().await;
         let moves = stand.stop(At::Middle, placing);
         let next = tokio::spawn({
             let share = share(&base, SHORT);
             async move { share.create(KEY, b"next".to_vec(), None).await }
         });
-        moves.reached.notified().await;
+        moves.reached().await;
         // The next holder is between its look and its move: now the late one.
         let inside = stand.asked(|asked| asked.starts_with("PROPFIND"));
         arrives.go.notify_one();
-        while stand.asked(|asked| asked.starts_with("PROPFIND")) < inside + 4 {
-            tokio::time::sleep(Duration::from_millis(5)).await;
-        }
+        until(|| stand.asked(|asked| asked.starts_with("PROPFIND")) >= inside + 4).await;
         assert_eq!(stand.asked(placing), 1, "the late one moved as well");
         moves.go.notify_one();
         assert!(made(next.await.unwrap()));
@@ -561,7 +576,7 @@ mod tests {
             let share = share(&base, SHORT);
             async move { share.create(KEY, b"passed".to_vec(), None).await }
         });
-        stop.reached.notified().await;
+        stop.reached().await;
         let gone = share(&base, SHORT);
         assert_eq!(gone.claim(KEY).await.unwrap(), Some(1));
         gone.clear(&layout::claim(KEY, 0)).await.unwrap();
@@ -582,11 +597,9 @@ mod tests {
         let failed = torn.create(KEY, b"whole".to_vec(), None).await.map(|_| ()).unwrap_err();
         assert!(matches!(failed, TransportError::Unreachable { .. }), "{failed:?}");
         *stand.torn.lock().unwrap() = None;
-        stop.reached.notified().await;
+        stop.reached().await;
         stop.go.notify_one();
-        while !stand.has(KEY) {
-            tokio::time::sleep(Duration::from_millis(5)).await;
-        }
+        until(|| stand.has(KEY)).await;
         assert_eq!(stand.object(KEY).as_deref(), Some("whole"));
         assert!(!made(torn.create(KEY, b"whole".to_vec(), None).await), "it landed after all");
     }

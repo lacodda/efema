@@ -177,20 +177,14 @@ jobs:
   # two writers through (ADR 0030). EFEMA_TEST_DAV_REQUIRED makes a missing
   # share a failure here, as EFEMA_TEST_BUCKET_REQUIRED does a missing
   # bucket: the move between a share and a bucket runs against MinIO beside
-  # it. The first sync goes through the same share, held to the relay's limit
-  # on Apache and to a slower one where every request goes through a database
-  # or a dozen services.
+  # it. The first sync goes through the same share, held to the relay's limit.
   webdav:
     name: webdav (${{ matrix.server }})
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - { server: Apache, limit: 30 }
-          - { server: rclone, limit: 30 }
-          - { server: Nextcloud, limit: 600 }
-          - { server: ownCloud, limit: 600 }
+        server: [Apache, rclone, Nextcloud, ownCloud]
     env:
       EFEMA_TEST_DAV_REQUIRED: "1"
       EFEMA_TEST_BUCKET_REQUIRED: "1"
@@ -207,11 +201,9 @@ jobs:
       - name: Test against the share
         run: cargo test -p efema --test webdav
       - name: 5080 files up and down through the share
-        env:
-          LIMIT: ${{ matrix.limit }}
         run: |
           FIRST_SYNC_DAV_USER="$EFEMA_TEST_DAV_USER" FIRST_SYNC_DAV_PASSWORD="$EFEMA_TEST_DAV_PASSWORD" \
-            cargo run --release -p mini-vault --example first-sync -- --dav "$EFEMA_TEST_DAV/first-sync" --limit "$LIMIT"
+            cargo run --release -p mini-vault --example first-sync -- --dav "$EFEMA_TEST_DAV/first-sync" --limit 30
       - name: What the server said
         if: failure()
         run: docker logs share 2>&1 | tail -100

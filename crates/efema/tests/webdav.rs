@@ -474,17 +474,20 @@ async fn a_wait_wakes_for_a_write_and_ends_without_one() {
     let waited = started.elapsed();
     assert!(waited >= Duration::from_secs(2) && waited < Duration::from_secs(5), "{waited:?}");
 
-    // Another device writes: the wait wakes within a look of it.
+    // Another device writes: the wait wakes within a look of it, however
+    // long the writing took.
     let writer = at.share();
-    let (writing, ready) = (stream.clone(), Duration::from_secs(1));
-    tokio::spawn(async move {
-        tokio::time::sleep(ready).await;
+    let writing = stream.clone();
+    let written = tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_secs(1)).await;
         writer.append(&writing, &batch(&[b"two"], Some(id))).await.unwrap();
+        Instant::now()
     });
-    let started = Instant::now();
-    let woken = share.wait(&[watch], Duration::from_secs(30)).await.unwrap();
+    let woken = share.wait(&[watch], Duration::from_secs(60)).await.unwrap();
+    let woke = Instant::now();
     assert_eq!(woken.heads[0].head, 2);
-    assert!(started.elapsed() < ready + WebDav::POLL + Duration::from_secs(3), "{:?}", started.elapsed());
+    let late = woke.saturating_duration_since(written.await.unwrap());
+    assert!(late < WebDav::POLL + Duration::from_secs(3), "{late:?} after it was written");
 
     // A stream no one has written: nothing to wake for.
     let quiet = Watch { stream: at.fresh("never"), cursor: None };

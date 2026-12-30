@@ -22,7 +22,8 @@ with starts up to 60 ms apart, for four minutes a question.
 | Rounds where two or more moved one folder away | 0 of 3891 | 0 of 2995 | 0 of 491 | 0 of 361 |
 
 Two writers who are both told `201` have both forgotten their batch, and one of
-the two batches is gone. Nextcloud showed no such round, but its source has
+the two batches is gone: on ownCloud, our test of eight devices writing at once
+lost entries in one run of three. Nextcloud showed no such round, but its source has
 the same gap: it looks at the target, locks it later, and removes what it
 finds there before the rename. The probe creates one object twice in a row, so
 it sees none of this.
