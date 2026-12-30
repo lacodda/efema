@@ -129,4 +129,36 @@ impl TransportError {
             _ => None,
         }
     }
+
+    /// Whether it can pass by waiting ([`Error::is_temporary`](crate::Error::is_temporary)).
+    pub(crate) fn is_temporary(&self) -> bool {
+        match self {
+            // What answers instead of the relay is most often a proxy whose
+            // relay is down, or a network that wants a login first.
+            Self::Unreachable { .. } | Self::Stalled { .. } | Self::Credentials { .. } | Self::NotProtocol { .. } => {
+                true
+            }
+            Self::NewerFormat { .. } => false,
+            Self::Refused { problem, .. } => match problem.code {
+                ProblemCode::RateLimited
+                | ProblemCode::QuotaExceeded
+                | ProblemCode::OutOfPlace
+                | ProblemCode::Internal
+                | ProblemCode::Other(_) => true,
+                ProblemCode::BadRequest
+                | ProblemCode::StreamNotFound
+                | ProblemCode::StreamReplaced
+                | ProblemCode::CursorAhead
+                | ProblemCode::CursorDiverged
+                | ProblemCode::EpochBehind
+                | ProblemCode::TooLarge
+                | ProblemCode::UnsupportedMediaType
+                | ProblemCode::Unauthorized
+                | ProblemCode::Forbidden
+                | ProblemCode::HttpsRequired
+                | ProblemCode::NotFound
+                | ProblemCode::MethodNotAllowed => false,
+            },
+        }
+    }
 }

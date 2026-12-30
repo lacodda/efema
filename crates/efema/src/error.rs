@@ -163,6 +163,50 @@ pub enum Error {
     Random,
 }
 
+impl Error {
+    /// Whether it can pass by waiting: the same call may succeed later with
+    /// nothing changed on this device - the network is back, the relay has
+    /// started again, its operator gave the space more room.
+    ///
+    /// An app that syncs in the background tries again after a pause while
+    /// this is so, and stops and says what happened when it is not. The pause
+    /// is the app's: a [`Client::wait`](crate::Client::wait) returns at once
+    /// when the stream has moved, and a stream that is gone, or that a newer
+    /// app writes, has moved however often it is asked for.
+    ///
+    /// A refusal this release does not know counts as one that passes.
+    pub fn is_temporary(&self) -> bool {
+        match self {
+            Self::Transport(e) => e.is_temporary(),
+            Self::Unsent { source, .. } => source.is_temporary(),
+            Self::QuotaExceeded { .. } | Self::StateBusy(_) => true,
+            Self::Unauthorized { .. }
+            | Self::ReadOnly { .. }
+            | Self::StreamGone { .. }
+            | Self::StreamReplaced { .. }
+            | Self::CursorAhead { .. }
+            | Self::CursorDiverged { .. }
+            | Self::BrokenChain { .. }
+            | Self::EpochBehind { .. }
+            | Self::NewerEpoch { .. }
+            | Self::NewerFormat { .. }
+            | Self::WrongPassphrase { .. }
+            | Self::PassphraseRace { .. }
+            | Self::KeyMismatch { .. }
+            | Self::NoStreamKey { .. }
+            | Self::UnknownKey { .. }
+            | Self::Inauthentic { .. }
+            | Self::ForeignEntry { .. }
+            | Self::Seal(_)
+            | Self::ItemTooLarge { .. }
+            | Self::State { .. }
+            | Self::StateNewer { .. }
+            | Self::StateLock { .. }
+            | Self::Random => false,
+        }
+    }
+}
+
 /// A part of the format, each with a version of its own - what
 /// [`Error::NewerFormat`] names. The
 /// [format page](https://lacodda.github.io/efema/reference/format/) says
@@ -217,6 +261,56 @@ impl From<TransportError> for Error {
                 Self::NewerFormat { stream: stream.clone(), seq: None, part: *part, version: *version }
             }
             _ => Self::Transport(e),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use efema_proto::wire::Problem;
+
+    use super::*;
+
+    fn refused(code: ProblemCode) -> Error {
+        let message = "for a reason".to_string();
+        let problem = Problem { code, message, head: None, epoch: None, limit: None, retry: None };
+        TransportError::Refused { at: "relay".into(), problem: Box::new(problem) }.into()
+    }
+
+    #[test]
+    fn what_passes_by_waiting_is_told_from_what_does_not() {
+        let at = || "relay".to_string();
+        let stream: StreamName = "notes".parse().unwrap();
+        let unsent = |source| Error::Unsent { unsent: 1, source: Box::new(source) };
+        for passes in [
+            TransportError::Unreachable { at: at(), source: "refused".into() }.into(),
+            TransportError::Stalled { at: at(), quiet: crate::STALL }.into(),
+            TransportError::Credentials { at: at(), source: "no network".into() }.into(),
+            TransportError::NotProtocol { at: at(), reason: "a proxy's page".into() }.into(),
+            refused(ProblemCode::RateLimited),
+            refused(ProblemCode::Internal),
+            refused(ProblemCode::OutOfPlace),
+            refused(ProblemCode::Other("of a later release".into())),
+            Error::QuotaExceeded { stream: stream.clone(), quota: 1 },
+            unsent(refused(ProblemCode::RateLimited)),
+        ] {
+            assert!(passes.is_temporary(), "{passes:?}");
+        }
+        let gone = || Error::StreamGone { stream: stream.clone() };
+        let newer = TransportError::NewerFormat { at: at(), stream: stream.clone(), part: Part::Layout, version: 9 };
+        for stays in [
+            refused(ProblemCode::Unauthorized),
+            refused(ProblemCode::Forbidden),
+            refused(ProblemCode::HttpsRequired),
+            refused(ProblemCode::NotFound),
+            refused(ProblemCode::TooLarge),
+            newer.into(),
+            gone(),
+            unsent(gone()),
+            Error::NewerEpoch { stream: stream.clone(), seq: 2, ours: Epoch(1), entry: Epoch(2) },
+            Error::ReadOnly { stream: stream.clone() },
+        ] {
+            assert!(!stays.is_temporary(), "{stays:?}");
         }
     }
 }

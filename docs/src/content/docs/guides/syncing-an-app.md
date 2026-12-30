@@ -231,6 +231,32 @@ before waiting: a wait from an old cursor returns at once. A bucket has no one
 to wake the device: there, a wait looks again every five seconds
 (`Bucket::POLL`).
 
+An app that syncs for as long as it runs goes round: pull, send, wait. When a
+round fails, ask the error whether waiting helps:
+
+```rust
+loop {
+    match app.sync(&notes).await {
+        // The wait ends at once when another device writes.
+        Ok(()) => {
+            notes.wait(Duration::from_secs(30)).await.ok();
+        }
+        // The network, a relay that restarts, a space with no room left:
+        // the next round may do what this one did not.
+        Err(e) if e.is_temporary() => tokio::time::sleep(Duration::from_secs(5)).await,
+        // A stream that is gone, a key that was revoked, a newer app's
+        // epoch: stop, and tell the person.
+        Err(e) => return Err(e),
+    }
+}
+```
+
+**Pause after a failure, and do not count on `wait` for it.** A wait returns at
+once when the stream has moved past the cursor. If reading it is what failed -
+the stream was removed, a newer version of the app wrote the next entry - every
+wait returns at once, and a loop without a pause asks the relay as fast as it
+answers, until the key runs into its rate limit.
+
 ## Change the passphrase
 
 ```rust
