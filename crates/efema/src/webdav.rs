@@ -841,6 +841,18 @@ mod tests {
         assert_eq!(device().read(&NOTES, None, 10).await.unwrap().entries.len(), 1);
     }
 
+    /// A proxy that lost the answer to a request sends it again, and the
+    /// folder is there: it is the device's own, and not a refusal.
+    #[tokio::test]
+    async fn a_new_folder_that_is_there_already_is_ones_own() {
+        let (stand, base) = Stand::start(Duration::ZERO).await;
+        *stand.repeated.lock().unwrap() = Some(|asked| asked.starts_with("MKCOL .efema-temp/"));
+        let device = Streams::new(share(&base, LONG));
+        device.append(&NOTES, &one("mine")).await.unwrap();
+        assert_eq!(device.read(&NOTES, None, 10).await.unwrap().entries.len(), 1);
+        assert!(stand.asked(|asked| asked.starts_with("MKCOL .efema-temp/")) > 0);
+    }
+
     /// Whoever runs the share put one batch over another: it is not taken
     /// for the one that belongs there, read whole or from its start.
     #[tokio::test]

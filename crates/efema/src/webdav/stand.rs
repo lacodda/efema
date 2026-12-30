@@ -51,6 +51,9 @@ pub(super) struct Stand {
     /// Whether nothing is written, by anyone: as `rclone serve webdav
     /// --read-only` says it.
     pub(super) read_only: AtomicBool,
+    /// Which requests for a folder a proxy in front sends twice, passing on
+    /// what the second was told.
+    pub(super) repeated: Mutex<Option<Asked>>,
     /// Whether a file is sent whole, whatever part of it is asked for.
     pub(super) whole: AtomicBool,
     /// How long a move takes between the look and the move.
@@ -229,7 +232,8 @@ impl Stand {
             "PUT" if !things.contains_key(&up(&at)) => say(Status::NOT_FOUND),
             "MKCOL" | "PUT" => {
                 things.insert(at, (method == "PUT").then_some(body));
-                say(Status::CREATED)
+                let again = method == "MKCOL" && self.repeated.lock().unwrap().is_some_and(|again| again(&what));
+                say(if again { Status::METHOD_NOT_ALLOWED } else { Status::CREATED })
             }
             _ if !there => say(Status::NOT_FOUND),
             "GET" => {
