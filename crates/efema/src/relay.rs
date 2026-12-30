@@ -8,7 +8,7 @@ use efema_proto::{AccessKey, Cursor, MEDIA_TYPE, StreamName};
 use reqwest::header::{AUTHORIZATION, CONTENT_TYPE, HeaderMap, HeaderValue};
 use reqwest::{Method, RequestBuilder, StatusCode, Url};
 
-use crate::http::Http;
+use crate::http::{Http, on_this_machine};
 use crate::stall::{STALL, Upload};
 use crate::transport::{Transport, TransportError};
 
@@ -78,7 +78,7 @@ pub(crate) fn address(url: &str, what: &'static str) -> Result<Url, InvalidUrl> 
     }
     if parsed.scheme() == "http" && !on_this_machine(&parsed) {
         return Err(invalid(
-            "plain http goes only to this machine (localhost, 127.0.0.1, ::1): to another, the credentials would cross the network in the clear - use https",
+            "plain http goes only to this machine (localhost and names under it, 127.0.0.1, ::1): to another, the credentials would cross the network in the clear - use https",
         ));
     }
     Ok(parsed)
@@ -96,7 +96,7 @@ impl Relay {
     pub fn new(url: &str, key: AccessKey) -> Result<Self, InvalidUrl> {
         const WHAT: &str = "a relay address";
         let parsed = address(url, WHAT)?;
-        let http = Http::new(|client| client).map_err(|e| InvalidUrl::new(url, WHAT, &e.to_string()))?;
+        let http = Http::new(&parsed, |client| client).map_err(|e| InvalidUrl::new(url, WHAT, &e.to_string()))?;
         let mut authorization =
             HeaderValue::from_str(&format!("Bearer {}", key.expose())).expect("an access key is printable ASCII");
         authorization.set_sensitive(true);
@@ -237,16 +237,6 @@ impl Transport for Relay {
     }
 }
 
-/// Whether `url` leads to this machine: the only place plain HTTP may carry
-/// a key.
-fn on_this_machine(url: &Url) -> bool {
-    // An IPv6 host comes in brackets.
-    let Some(host) = url.host_str().map(|host| host.trim_start_matches('[').trim_end_matches(']')) else {
-        return false;
-    };
-    host.eq_ignore_ascii_case("localhost") || host.parse::<std::net::IpAddr>().is_ok_and(|ip| ip.is_loopback())
-}
-
 #[cfg(test)]
 mod tests {
     use std::sync::atomic::{AtomicU64, Ordering};
@@ -275,7 +265,7 @@ mod tests {
         let tear = Tear::start(listener.local_addr().unwrap()).await.unwrap();
         tokio::spawn(relay.serve(listener, std::future::pending()));
         let mut client = Relay::new(&format!("http://{}", tear.addr()), key).unwrap();
-        client.http = Http::on(clock, |client| client).unwrap();
+        client.http = Http::on(clock, &client.base.parse().unwrap(), |client| client).unwrap();
         (client, tear, dir)
     }
 
@@ -356,6 +346,8 @@ mod tests {
             "https://sync.example.com/efema/",
             "http://localhost:2451",
             "http://LOCALHOST",
+            "http://notes.localhost:9000",
+            "http://a.b.LocalHost",
             "http://127.0.0.1:2451",
             "http://127.0.0.2",
             "http://[::1]:2451",
@@ -365,6 +357,8 @@ mod tests {
         for url in [
             "http://sync.example.com",
             "http://localhost.example.com",
+            "http://notlocalhost",
+            "http://not-localhost:9000",
             "http://127.0.0.1.example.com",
             "http://192.0.2.1:2451",
             "http://[2001:db8::1]:2451",

@@ -157,8 +157,9 @@ impl WebDav {
         }
         // The login goes with every request: an answer that sends one
         // elsewhere is not followed there.
-        let http = Http::new(|client| client.redirect(reqwest::redirect::Policy::none()).pool_idle_timeout(KEPT))
-            .map_err(|e| InvalidUrl::new(url, WHAT, &e.to_string()))?;
+        let http =
+            Http::new(&parsed, |client| client.redirect(reqwest::redirect::Policy::none()).pool_idle_timeout(KEPT))
+                .map_err(|e| InvalidUrl::new(url, WHAT, &e.to_string()))?;
         Ok(Self(Arc::new(Streams::new(Share {
             base: parsed.as_str().trim_end_matches('/').to_string(),
             user: user.to_string(),

@@ -167,7 +167,7 @@ impl Bucket {
         };
         // A signature names its host: an answer that sends the request
         // elsewhere is a refusal to read, not an address to follow.
-        let http = Http::new(|client| client.redirect(reqwest::redirect::Policy::none()))
+        let http = Http::new(&parsed, |client| client.redirect(reqwest::redirect::Policy::none()))
             .map_err(|e| InvalidUrl::new(url, WHAT, &e.to_string()))?;
         Ok(Self(Arc::new(Streams::new(S3 {
             origin: format!("{}://{host}", parsed.scheme()),

@@ -161,6 +161,29 @@ async fn two_processes_keep_two_folders_the_same() {
     assert!(report.contains("up to date"), "{report}");
 }
 
+/// A key in plain HTTP is for this machine alone: a proxy the environment
+/// names is not handed it, under whichever name the machine is called -
+/// `efema.localhost` is this machine too, and no resolver is asked for it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_key_for_this_machine_is_not_handed_to_a_proxy() {
+    let relay = relay().await;
+    let proxy = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    proxy.set_nonblocking(true).unwrap();
+    let named = format!("http://{}", proxy.local_addr().unwrap());
+    let env =
+        [("HTTP_PROXY", named.as_str()), ("http_proxy", &named), ("ALL_PROXY", &named), ("MINI_VAULT_KEY", &relay.key)];
+    let port = relay.url.rsplit_once(':').unwrap().1;
+    for host in ["127.0.0.1", "localhost", "efema.localhost"] {
+        let device = Device::new();
+        device.write("notes/plan.md", b"for this machine");
+        let url = format!("http://{host}:{port}");
+        let output = device.alone(&["--relay", &url, "--stream", "named", "sync", "--once"], &env);
+        assert!(output.status.success(), "{url}: {}", String::from_utf8_lossy(&output.stderr));
+    }
+    let asked = proxy.accept().map(|(_, from)| from);
+    assert!(asked.is_err(), "the proxy was asked, from {asked:?}");
+}
+
 /// The folder's stream moved to another relay with `mini-vault copy`: each
 /// device syncs there with the state it has, and reads nothing twice.
 #[tokio::test(flavor = "multi_thread")]

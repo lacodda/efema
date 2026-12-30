@@ -253,7 +253,7 @@ pub(super) fn share(base: &str, patience: Duration) -> Share {
         base: base.to_string(),
         user: "me".into(),
         password: "pw".into(),
-        http: Http::new(|client| client).unwrap(),
+        http: Http::new(&base.parse().unwrap(), |client| client).unwrap(),
         patience,
         last: Mutex::new(None),
     }
