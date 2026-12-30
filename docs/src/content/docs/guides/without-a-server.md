@@ -310,8 +310,9 @@ S3 bills by the request and by what is kept. What efema asks of a bucket:
 
 | Operation | Requests |
 | --- | --- |
-| A push of one batch | the stream's record (`GET`), the head and the batch's offers (`LIST` each), the batch's offer and the batch (`PUT` each), and a `HEAD` the first time a device sees the newest batch |
-| A pull with nothing new | the record (`GET`), the head (`LIST`) |
+| A push of one batch | the stream's record (`GET`), the head, below, the batch's offers (`LIST`), the batch's offer and the batch (`PUT` each) |
+| The head | a `HEAD` of the place after the newest batch the device knows, and of the next ones for up to three batches of others. For a device further behind, or one that knows nothing, a `LIST` of one key and a `HEAD` of it |
+| A pull with nothing new | the record (`GET`) and the head |
 | A pull with entries | as above, and a `GET` for each batch read |
 | A wait | the record and the head once; then the record (`GET`) and the next place (`HEAD`) every five seconds, for each stream watched |
 | The limits, and the first write of a run | one `PUT` of the probe |
@@ -319,7 +320,9 @@ S3 bills by the request and by what is kept. What efema asks of a bucket:
 `LIST` and `PUT` are the dearer kind on every service that bills by the
 request, `GET` and `HEAD` the cheap one. A device that waits all day on one
 stream makes some 35,000 cheap requests. Contention adds a few: a writer that
-loses a place to another reads the head again and tries the next one.
+loses a place to another reads the head again and tries the next one. None of it
+grows with the stream: the newest batch lists first, and one key is all a
+device asks for.
 
 What is kept is the entries - sealed, compressed first - and per batch a few
 hundred bytes of framing and metadata, plus one empty object per offer.

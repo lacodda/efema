@@ -35,3 +35,4 @@ earlier one says so; the earlier one is marked superseded rather than deleted.
 | [0028](0028-a-stream-is-removed-whole-by-the-operator.md) | A stream is removed whole, by the operator | Accepted |
 | [0029](0029-an-invitation-is-one-line-and-a-part-of-the-format.md) | An invitation is one line of text, and a part of the format | Accepted |
 | [0030](0030-one-writer-at-a-time-on-a-share.md) | One writer at a time takes a place on a share | Accepted |
+| [0031](0031-a-long-stream-on-a-share-is-kept-in-folders.md) | A long stream on a share is kept in folders, and a batch starts with its summary | Accepted |

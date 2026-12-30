@@ -189,23 +189,33 @@ it. What efema asks of a share:
 
 | Operation | Requests |
 | --- | --- |
-| A push of one batch | the stream's record (`GET`); the head - a `GET` of the next place when the device knows the newest batch, else a listing of the batches (`PROPFIND`) and a `GET` of the newest; the batch's offers (`PROPFIND`); the offer (`PUT`); the batch - a folder made for it (`MKCOL`), its body (`PUT`), the claim on its place (`MKCOL`), the move into the claim (`MOVE`), a look that no one passed it (`PROPFIND`) and the move into place (`MOVE`) |
+| A push of one batch | the stream's record (`GET`); the head, below; the batch's offers (`PROPFIND`); the offer - a folder (`MKCOL`) and an empty file (`PUT`); the batch - a folder made for it (`MKCOL`), its body (`PUT`), the claim on its place (`MKCOL`), the move into the claim (`MOVE`), a look that no one passed it (`PROPFIND`) and the move into place (`MOVE`) |
+| The head | a `GET` of the place after the newest batch the device knows, and of the next ones for up to three batches of others. For a device further behind, or one that knows nothing, four listings (`PROPFIND`) and a `GET` of the first 16 KiB of the newest batch |
 | A pull with nothing new | the record and the head |
 | A pull with entries | as above, and a `GET` for each batch read |
 | A wait | the record and the head once; then the record and the next place (`GET` each) every five seconds, for each stream watched |
 | The limits, and the first write of a run | the probe: a folder, its body and a move - refused, the probe being there, so the folder is deleted (`DELETE`) |
 
-A share lists a folder whole, with no way to ask for the first name only: a
-listing of a stream's batches grows with the stream, by some 250 bytes a
-batch from Apache. A device that follows a stream seldom lists it - once it knows the
-newest batch, it looks for the next one by its name - but a device that
-joins a long stream, or loses a place to another writer, reads the whole
-list once.
+**A long stream costs what a short one does.** A share lists a folder whole, so
+the batches lie in folders of a hundred, and a device finds the newest one by
+listing four of them. Measured on Apache, a device that starts and finds nothing
+new:
+
+| Batches in the stream | Down | It takes |
+| --- | --- | --- |
+| 1 000 | 6.6 KB | 4.5 ms |
+| 10 000 | 4.1 KB | 4.5 ms |
+| 100 000 | 6.6 KB | 4.5 ms |
+
+A stream that an older release began keeps its batches in one folder, and that
+folder is listed whole: 27.6 MB at 100 000 batches. Moved to another place with
+[a copy](/efema/guides/moving-a-stream/), it is laid out the new way there.
+[ADR 0031](https://github.com/lacodda/efema/blob/main/docs/adr/0031-a-long-stream-on-a-share-is-kept-in-folders.md)
+has the whole measurement.
 
 What is kept is the entries - sealed, compressed first - and per batch a few
-hundred bytes of framing, a folder, its empty claim, plus one empty file per
-offer. Nothing is
-ever deleted: the stream only grows, as on a relay.
+hundred bytes of framing, a folder, its empty claim, an empty file in a folder
+for each offer. Nothing is ever deleted: the stream only grows, as on a relay.
 
 ## A share, a bucket or a relay
 
