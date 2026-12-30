@@ -90,4 +90,5 @@ Versity's gateway and Garage, besides MinIO - the same tests found:
   device.
 - Only the address with the bucket as its path is checked against a
   service; the form with the bucket as the host rests on Amazon's examples
-  of the signature.
+  of the signature. (Since v0.15.0 every service serves its bucket at both,
+  and the tests run at both.)

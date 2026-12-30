@@ -236,6 +236,24 @@ async fn two_devices_sync_through_a_bucket() {
     assert!(report.to_string().contains("reads and writes - no quota"), "{report}");
 }
 
+/// The two addresses a bucket has are one bucket: a stream begun at one goes
+/// on at the other.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stream_is_the_same_at_both_addresses_of_the_bucket() {
+    let Some(at) = Settings::from_env() else { return };
+    let Ok(by_host) = std::env::var("EFEMA_TEST_BUCKET_BY_HOST") else {
+        eprintln!("skipped: EFEMA_TEST_BUCKET_BY_HOST is not set");
+        return;
+    };
+    let by_host = || Bucket::new(&by_host, &at.region, at.credentials()).unwrap();
+    let stream = at.fresh("addresses");
+    let id = at.bucket().append(&stream, &batch(&[b"a"], None)).await.unwrap().stream;
+    assert_eq!(by_host().append(&stream, &batch(&[b"b"], Some(id))).await.unwrap().first, 2);
+    assert!(at.bucket().append(&stream, &batch(&[b"b"], Some(id))).await.unwrap().repeated);
+    assert_eq!(texts(&by_host().read(&stream, None, 100).await.unwrap().entries), ["a", "b"]);
+    assert_eq!(texts(&everything(&at, &stream, 100).await), ["a", "b"]);
+}
+
 /// The order of a stream without anyone to keep it: writers at once, each
 /// with no memory of the others, and every batch lands whole, on
 /// consecutive positions, in one sequence that every reader reads the same.

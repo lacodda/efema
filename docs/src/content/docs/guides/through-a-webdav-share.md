@@ -36,9 +36,11 @@ and the first sync of 5080 files goes up and down:
 | ownCloud Infinite Scale | `https://cloud.example.com/remote.php/webdav/notes` | takes a user and a password only with `PROXY_ENABLE_BASIC_AUTH=true` |
 
 There is no setting for which server it is: they are all written to the same
-way. **Update every device that writes to a Nextcloud or an ownCloud share to
-efema 0.15**: older releases move with no claim, and there two of them can lose
-a batch.
+way. **Nextcloud and ownCloud need efema 0.15 on every device**: older releases
+cannot begin a stream there, and do not read
+[the layout](/efema/reference/bucket/#on-a-webdav-share) 0.15 gives a new one on
+any share. A stream an older release began goes on as it was, whichever
+release writes to it.
 
 ## What the share needs
 

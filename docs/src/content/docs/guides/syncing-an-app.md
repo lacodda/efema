@@ -41,7 +41,9 @@ let notes = Client::open(
   platform's trust store - on Android once the app has
   [introduced itself](/efema/guides/on-a-phone/#android-let-it-vouch-for-the-relay).
   Plain `http://` is accepted only to this machine -
-  `localhost`, `127.0.0.1`, `::1` - since the key goes with every request.
+  `localhost` and names under it, `127.0.0.1`, `::1` - since the key goes with
+  every request. Such a request goes straight there, past any proxy that
+  `HTTP_PROXY` names; `https://` goes through the proxy, sealed by TLS.
 - **`Epoch(1)`** is the format of what this version of the app writes - see
   [Epochs](#epochs).
 - **The secret is required.** The first device to open a stream creates its

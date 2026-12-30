@@ -58,7 +58,10 @@ const HALF_MADE: u32 = 8;
 /// `url` is the bucket's own address, in whichever of the two forms the
 /// service gives: `https://<bucket>.s3.<region>.amazonaws.com`, or the
 /// service's address with the bucket as the path,
-/// `https://<account>.r2.cloudflarestorage.com/<bucket>`. `region` is the
+/// `https://<account>.r2.cloudflarestorage.com/<bucket>`. On this machine they
+/// are `http://<bucket>.localhost:9000` and `http://127.0.0.1:9000/<bucket>`:
+/// `localhost` and every name under it are this machine, and no resolver is
+/// asked. `region` is the
 /// bucket's region: R2 takes `auto`, MinIO `us-east-1` unless set
 /// otherwise.
 ///

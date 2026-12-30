@@ -92,9 +92,11 @@ them, and streams in layout 1 are written the same way.
   them.
 - A writer that dies between its claim and its move holds the others up for
   five seconds, once, at that place.
-- efema 0.14 and older moves with no claim. It reads and writes the streams it
-  made, and beside it a new release is only as safe as the server's move: on
-  Nextcloud and ownCloud every device has to be updated.
+- efema 0.14 and older moves with no claim, and beside it a new release is only
+  as safe as the server's move. That is safe wherever 0.14 writes at all: on
+  Nextcloud and ownCloud it could not begin a stream, since both refuse an offer
+  put into a folder that is not there otherwise than Apache does, and 0.14 took
+  only Apache's refusal for a reason to make the folder.
 - CI runs every test of the share, and the first sync, against Apache, rclone,
   Nextcloud and ownCloud Infinite Scale on every change. A stand inside the
   crate moves as the last two do, and holds a request at the worst moment.

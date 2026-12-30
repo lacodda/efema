@@ -326,8 +326,8 @@ could still have moved.
 has the measurements.
 
 efema before 0.15 moves to the key with no claim. It reads and writes streams in
-layout 1 only, and can write to them beside a newer one wherever the move alone
-decides.
+layout 1 only, on servers whose move alone decides, and does so beside a newer
+release.
 
 ### Requests
 

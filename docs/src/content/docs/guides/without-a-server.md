@@ -44,8 +44,8 @@ On every push to efema, CI starts each of these services in its newest
 release and runs the bucket's tests against it - two devices syncing,
 writers at once, one batch sent from several places at once, every answer of
 an append lost on the way, a device that only reads, credentials held to a
-prefix, a bucket that is not there - and the first sync of a folder of 5080
-files, up and down:
+prefix, a bucket that is not there - at [both forms](#which-address) of the
+bucket's address, and the first sync of a folder of 5080 files, up and down:
 
 | Service | `If-None-Match: *` | On every push | Temporary credentials |
 | --- | --- | --- | --- |
@@ -94,10 +94,6 @@ them, with nothing to set - why, in
   that names the access key; MinIO and RustFS take the policy shown
   [under a prefix](#under-a-prefix); Garage grants whole buckets only.
 
-What is checked is the address with the bucket as its path
-(`http://127.0.0.1:9000/<bucket>`); the form with the bucket as the host is
-signed by the same code, held to Amazon's own examples of the signature.
-
 **Run by hand too**, with mini-vault, the example app, against each of them
 on one machine: a laptop, a desktop and a phone whose credentials only read,
 through MinIO, SeaweedFS, RustFS and Versity's gateway - a conflict kept both
@@ -138,17 +134,37 @@ let notes = Client::open(
 .await?;
 ```
 
-- **The address is the bucket's own**, in whichever form the service gives:
-  the bucket as the host (`https://<bucket>.s3.<region>.amazonaws.com`), or
-  the service's address with the bucket as the path
-  (`https://<account>.r2.cloudflarestorage.com/<bucket>`,
-  `http://127.0.0.1:9000/<bucket>` for a MinIO on the device). `https://`,
-  or plain `http://` to this machine only, as for a relay.
+- **The address is the bucket's own**, in [whichever form](#which-address)
+  the service gives. `https://`, or plain `http://` to this machine only, as
+  for a relay.
 - **The region** is the bucket's: what Amazon shows next to it, `auto` for
   Cloudflare R2, `us-east-1` for MinIO unless it was set otherwise.
 
 [Syncing an app](/efema/guides/syncing-an-app/) goes on from here - push,
 pull, acknowledge, wait, doctor - word for word.
+
+### Which address
+
+A bucket has one or both of two addresses, and it is the same bucket at either:
+a stream begun at one goes on at the other.
+
+| The bucket is | Address | Take it for |
+| --- | --- | --- |
+| the host | `https://<bucket>.s3.<region>.amazonaws.com` | Amazon S3, which recommends this form |
+| the path | `https://<account>.r2.cloudflarestorage.com/<bucket>`, `https://s3.example.com/<bucket>` | Cloudflare R2, and a service of your own: it needs nothing set up |
+
+- **An Amazon bucket with a dot in its name** needs the path form,
+  `https://s3.<region>.amazonaws.com/<bucket>`: Amazon's certificate covers one
+  name before `s3`, so the host form is refused as a certificate for another
+  host.
+- **A service of your own serves the host form** once it is told its domain, and
+  a DNS record and a certificate cover every name under it. The setting is
+  `MINIO_DOMAIN` in MinIO, `-s3.domainName` in SeaweedFS,
+  `RUSTFS_SERVER_DOMAINS` in RustFS, `--virtual-domain` in Versity's gateway
+  and `root_domain` in Garage.
+- **On this machine** the host form is `http://<bucket>.localhost:9000`, with
+  the domain set to `localhost`. No DNS record is needed: efema takes
+  `localhost` and every name under it for this machine, and asks no resolver.
 
 ## A folder, through a bucket
 
