@@ -65,6 +65,11 @@ impl AccessKey {
         format!("{ACCESS_KEY_PREFIX}{}", hex::encode(&self.0))
     }
 
+    /// The key's 32 bytes, for a format that carries a key without its text.
+    pub const fn expose_bytes(&self) -> &[u8; 32] {
+        &self.0
+    }
+
     /// What a relay keeps instead of the key: SHA-256 over a domain and the
     /// key's bytes. One way: the digest does not give the key back, and a
     /// key of 32 random bytes is not found by trying.

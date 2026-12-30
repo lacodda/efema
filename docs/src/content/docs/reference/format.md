@@ -1,6 +1,6 @@
 ---
 title: Format
-description: What efema promises about the bytes it writes - the five parts of the format, the version each is at and where it says so, what may change within a version, and the vectors a client in another language checks itself against.
+description: What efema promises about the bytes it writes - the six parts of the format, the version each is at and where it says so, what may change within a version, and the vectors a client in another language checks itself against.
 ---
 
 Everything a device writes, other devices read: other releases of efema, and
@@ -17,6 +17,7 @@ may change. The pages linked from each part give the bytes.
 | An entry: what a sealed entry holds | <!-- ENTRY -->2 | the first byte inside the seal; the codec, the third part of it, has numbers of its own | [Sealing](/efema/concepts/sealing/#a-sealed-entry) |
 | A key entry: the stream's key, locked, and the key's seal over the lock | <!-- KEY_ENTRY -->1 | the domains `efema/stream-key/v1` and `efema/key-entry/v1` | [Sealing](/efema/concepts/sealing/#a-key-entry) |
 | A stream in a bucket or on a share | <!-- LAYOUT -->1 | the stream's record, `format` | [A stream in a bucket or on a share](/efema/reference/bucket/) |
+| An invitation: the line one device gives another | <!-- INVITE -->1 | the number after `EFEMA:`; the domain `efema/invite/v1` | [Invitation](/efema/reference/invitation/) |
 
 Entry format `1` was efema 0.2's. Its number stays taken: an entry in it does
 not open.
@@ -31,6 +32,8 @@ Only what a reader of the same version passes over:
 - **a refusal**, under a new `code`. A client keeps codes it does not know.
 - **a codec**, under a new number. A reader that meets one it does not know
   stops in front of the entry, as below.
+- **a kind of place in an invitation**, under a new number. A reader that does
+  not know it says the invitation is newer than it reads.
 
 Anything else is the next version of its part: a byte of a formula - the
 chain, the batch key, the digest, a key's identity, any associated data; a
@@ -48,6 +51,7 @@ in front of it.
 | an entry, its codec, a sealed blob, a lock | `Error::NewerFormat`, with the part, the version and the entry's position |
 | a stream in a bucket or on a share | `Error::NewerFormat`, with `Part::Layout` and no position: the layout is the whole stream's |
 | the protocol | a relay that speaks only a newer one answers `/v1` with `not_found` |
+| an invitation | `InviteError::Newer`: there is no stream yet to say it of |
 
 A version lower than any a reader knows is not one: an entry, a blob or a
 lock in one does not open.
@@ -103,9 +107,9 @@ numbers decimal, and a field the comment calls text is the text itself.
 
 ## Related
 
-- [Protocol](/efema/reference/protocol/), [Sealing](/efema/concepts/sealing/)
-  and [A stream in a bucket](/efema/reference/bucket/) - the bytes of each
-  part.
+- [Protocol](/efema/reference/protocol/), [Sealing](/efema/concepts/sealing/),
+  [A stream in a bucket](/efema/reference/bucket/) and
+  [Invitation](/efema/reference/invitation/) - the bytes of each part.
 - [ADR 0021](https://github.com/lacodda/efema/blob/main/docs/adr/0021-the-format-is-a-contract-of-versioned-parts.md) -
   why the parts carry versions of their own, and why the vectors come from a
   second implementation.

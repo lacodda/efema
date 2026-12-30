@@ -33,3 +33,4 @@ earlier one says so; the earlier one is marked superseded rather than deleted.
 | [0026](0026-on-android-the-device-vouches-for-the-relay.md) | On Android the device vouches for the relay, and the app introduces itself to it first | Accepted |
 | [0027](0027-a-connection-does-not-outlive-sleep.md) | A connection does not outlive sleep, and silence is counted through it | Accepted |
 | [0028](0028-a-stream-is-removed-whole-by-the-operator.md) | A stream is removed whole, by the operator | Accepted |
+| [0029](0029-an-invitation-is-one-line-and-a-part-of-the-format.md) | An invitation is one line of text, and a part of the format | Accepted |

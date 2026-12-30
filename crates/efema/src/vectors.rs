@@ -15,9 +15,9 @@ use efema_proto::wire::{self, Batch, Entry, Head, Heads, Limits, Page, Problem, 
 use efema_proto::{AccessKey, Cursor, Epoch, Hash, StreamId, StreamName, chain};
 use lacodda_seal::{Key, LockedKey};
 
-use crate::DeviceId;
 use crate::envelope::{self, Compression, KEY_CONTEXT, KeyEntry, Opened};
 use crate::store::layout::{self, Record, Stored};
+use crate::{DeviceId, Invite};
 
 /// One case: its fields in the order the file gives them.
 struct Case(Vec<(String, String)>);
@@ -120,7 +120,7 @@ where
     assert_eq!(&wire::decode::<T>(&bytes).expect("decodes"), message);
 }
 
-const SECTIONS: [&str; 19] = [
+const SECTIONS: [&str; 20] = [
     "access",
     "batch-key",
     "bucket-batch",
@@ -135,6 +135,7 @@ const SECTIONS: [&str; 19] = [
     "cursor",
     "entry",
     "genesis",
+    "invite",
     "key-entry",
     "key-id",
     "link",
@@ -155,6 +156,25 @@ fn access() {
         assert_eq!(key.digest().to_vec(), case.bytes("digest"));
         assert_eq!(key.id(), case.get("id"));
         assert_eq!(key.expose(), case.get("key"));
+    }
+}
+
+#[test]
+fn invite() {
+    for case in cases("invite") {
+        let text = |name: &str| case.get(name).to_string();
+        let stream: StreamName = case.get("stream").parse().expect("a stream's name");
+        let invite = match case.get("place") {
+            "relay" => Invite::to_relay(stream, text("url"), case.get("key").parse().expect("an access key")),
+            "bucket" => {
+                let prefix = case.opt("prefix").map(str::to_string);
+                Invite::to_bucket(stream, text("url"), text("region"), prefix, text("user"), text("secret"))
+            }
+            "webdav" => Invite::to_share(stream, text("url"), text("user"), text("secret")),
+            other => panic!("no such place: {other}"),
+        };
+        assert_eq!(invite.expose(), case.get("text"));
+        assert_eq!(case.get("text").parse::<Invite>().expect("an invitation"), invite);
     }
 }
 

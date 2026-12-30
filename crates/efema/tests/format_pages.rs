@@ -79,6 +79,7 @@ fn the_format_page_gives_each_part_at_the_version_the_code_reads() {
         ("ENTRY", "crates/efema/src/envelope.rs", "const FORMAT: u8 = 2;", 2),
         ("KEY_ENTRY", "crates/efema/src/envelope.rs", "b\"efema/key-entry/v1\"", 1),
         ("LAYOUT", "crates/efema/src/store/layout.rs", "pub(crate) const FORMAT: u32 = 1;", 1),
+        ("INVITE", "crates/efema/src/invite.rs", "const VERSION: u32 = 1;", 1),
     ] {
         assert!(read(source).contains(code), "`{code}` moved in {source}");
         assert!(
@@ -90,11 +91,42 @@ fn the_format_page_gives_each_part_at_the_version_the_code_reads() {
     let vectors = read("docs/public/format-vectors.txt");
     assert!(
         vectors.starts_with(
-            "# efema's format vectors: protocol 1, lacodda-seal format 1, entry format 2,\n# bucket layout 1."
+            "# efema's format vectors: protocol 1, lacodda-seal format 1, entry format 2,\n# bucket layout 1, invitation 1."
         ),
         "the vectors name other versions than the page"
     );
     assert!(page.contains("](/efema/format-vectors.txt)"), "the format page does not link the vectors");
+}
+
+#[test]
+fn the_invitation_page_gives_what_the_code_writes() {
+    let page = read("docs/src/content/docs/reference/invitation.md");
+    let code = read("crates/efema/src/invite.rs");
+    for (in_code, on_page) in [
+        ("b\"efema/invite/v1\"", "SHA-256(\"efema/invite/v1\" || message)"),
+        ("const SCHEME: &str = \"EFEMA:\";", "\"EFEMA:\" version"),
+        ("const VERSION: u32 = 1;", "<!-- INVITE_VERSION -->`1`"),
+        ("const CHECK_LEN: usize = 4;", "the first 4 bytes of"),
+        ("const RELAY: u8 = 1;", "`1` a relay"),
+        ("const BUCKET: u8 = 2;", "`2` a bucket"),
+        ("const WEBDAV: u8 = 3;", "`3` a WebDAV share"),
+    ] {
+        assert!(code.contains(in_code), "`{in_code}` moved in the code");
+        assert!(page.contains(on_page), "the invitation page does not say `{on_page}`");
+    }
+    // Every field, with a row of its own.
+    for key in 0..8 {
+        assert!(code.contains(&format!("n({key})")), "field {key} moved in the code");
+        assert!(page.contains(&format!("\n| `{key}` | ")), "the invitation page has no row for field {key}");
+    }
+    assert!(!code.contains("n(8)"), "a field of the invitation has no row on its page");
+    // The line both pages show is one of the vectors.
+    let guide = read("docs/src/content/docs/guides/adding-a-device.md");
+    let vectors = read("docs/public/format-vectors.txt");
+    for text in [&page, &guide] {
+        let line = text.lines().find(|line| line.starts_with("EFEMA:1:")).expect("an example of an invitation");
+        assert!(vectors.contains(&format!("\ntext = {line}\n")), "the example is not one of the vectors");
+    }
 }
 
 #[test]

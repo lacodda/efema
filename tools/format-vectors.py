@@ -4,7 +4,7 @@ is what they are.
 This is an implementation of efema's formats apart from the Rust code, written
 from the documentation: the access key's digest, the hash chain, the batch
 key, the cursor, the CBOR messages, lacodda-seal's sealed blob and lock, an
-entry and a key entry, and the layout of a stream in a bucket. Hashes come
+entry and a key entry, the layout of a stream in a bucket, and an invitation. Hashes come
 from Python's hashlib; Argon2id and ChaCha20-Poly1305 from the `cryptography`
 package (OpenSSL); HChaCha20, CBOR and the zstd frames are written out below.
 The tests of the efema crate read every case back, and check that the Rust
@@ -17,6 +17,7 @@ what makes the pages a contract.
 Needs cryptography 44 or later, for Argon2id.
 """
 
+import base64
 import hashlib
 import struct
 import sys
@@ -187,6 +188,12 @@ def from_nines(position):
 # --- The inputs. Fixed bytes stand where the formats take random ones: a
 # key, a nonce, a salt, a stream's identity.
 
+def invite(place, stream, url, key=None, user=None, secret=None, region=None, prefix=None):
+    message = cbor({0: place, 1: stream, 2: url, 3: key, 4: user, 5: secret, 6: region, 7: prefix})
+    check = sha256(b"efema/invite/v1", message)[:4]
+    return "EFEMA:1:" + base64.b32encode(message + check).decode().rstrip("=")
+
+
 KEY = b"0123456789abcdef0123456789abcdef"
 OTHER_KEY = bytes(range(0x40, 0x60))
 NONCE = b"nonce-nonce-nonce-nonce!"
@@ -217,7 +224,7 @@ class Vectors:
 
 HEADER = [
     "# efema's format vectors: protocol 1, lacodda-seal format 1, entry format 2,",
-    "# bucket layout 1. The pages these cases follow are at",
+    "# bucket layout 1, invitation 1. The pages these cases follow are at",
     "# https://lacodda.github.io/efema/reference/format/",
     "#",
     "# A section is one part of the format; its comment names the fields. A blank",
@@ -488,6 +495,50 @@ def build():
             ("link", last_link.hex()),
             ("key", batch_key(epoch, data).hex()),
         )
+
+    v.section(
+        "invite",
+        "place: `relay`, `bucket` or `webdav`. stream, url: text. key: a relay's access key, text.",
+        "user, secret: a bucket's access key id and its secret, or a share's login, text. region,",
+        "prefix: a bucket's, text; the prefix when it has one. text: the invitation.",
+    )
+    access = bytes([0x5A] * 32)
+    v.case(
+        ("place", "relay"),
+        ("stream", "notes"),
+        ("url", "https://sync.example.com"),
+        ("key", "efema_" + access.hex()),
+        ("text", invite(1, "notes", "https://sync.example.com", key=access)),
+    )
+    for prefix in (None, "apps/vault"):
+        fields = [
+            ("place", "bucket"),
+            ("stream", "vault"),
+            ("url", "https://notes.s3.example.com"),
+            ("region", "eu-1"),
+            ("user", "AKIDEXAMPLE"),
+            ("secret", "not/a+real+secret"),
+        ]
+        if prefix:
+            fields.append(("prefix", prefix))
+        text = invite(
+            2,
+            "vault",
+            "https://notes.s3.example.com",
+            user="AKIDEXAMPLE",
+            secret="not/a+real+secret",
+            region="eu-1",
+            prefix=prefix,
+        )
+        v.case(*fields, ("text", text))
+    v.case(
+        ("place", "webdav"),
+        ("stream", "notes"),
+        ("url", "https://cloud.example.com/dav/files/me/sync"),
+        ("user", "me"),
+        ("secret", "not a real password: ñ"),
+        ("text", invite(3, "notes", "https://cloud.example.com/dav/files/me/sync", user="me", secret="not a real password: ñ")),
+    )
 
     return v.text()
 

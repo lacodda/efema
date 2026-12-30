@@ -25,6 +25,8 @@
 //!   [`wait`](Client::wait),
 //!   [`change_passphrase`](Client::change_passphrase), and
 //!   [`doctor`](Client::doctor) to report on all of it.
+//! - [`Invite`] - the place, the access and the stream's name as one line of
+//!   text: what one device shows as a QR code and the next one joins with.
 //! - [`copy`] - a stream moved to another relay, bucket or share, every batch
 //!   at the position it had, so each device goes on there from where it
 //!   stood.
@@ -115,6 +117,7 @@ mod doctor;
 mod envelope;
 mod error;
 mod http;
+mod invite;
 mod relay;
 mod sleep;
 mod stall;
@@ -133,6 +136,7 @@ pub use efema_proto::wire::Limits;
 pub use efema_proto::{ACCESS_KEY_PREFIX, AccessKey, Cursor, Epoch, ParseAccessKeyError, StreamId, StreamName};
 pub use envelope::{Compression, ENTRY_OVERHEAD};
 pub use error::{Error, Part};
+pub use invite::{Invite, InviteError, Place};
 pub use lacodda_seal::{Key, KeyId, LockedKey};
 pub use relay::{InvalidUrl, Relay};
 pub use stall::STALL;

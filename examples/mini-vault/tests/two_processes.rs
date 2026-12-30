@@ -65,6 +65,22 @@ impl Device {
         stdout
     }
 
+    /// The app as it is run on a device that was told nothing but `env`: no
+    /// address and no key.
+    fn alone(&self, args: &[&str], env: &[(&str, &str)]) -> std::process::Output {
+        Command::new(env!("CARGO_BIN_EXE_mini-vault"))
+            .arg("--folder")
+            .arg(self.folder())
+            .arg("--state")
+            .arg(self.root.path().join("state"))
+            .args(args)
+            .env("MINI_VAULT_PASSPHRASE", PASSPHRASE)
+            .envs(env.iter().copied())
+            .stdin(std::process::Stdio::null())
+            .output()
+            .unwrap()
+    }
+
     /// One sync, as a process of its own.
     fn sync(&self, relay: &Relay) -> String {
         self.run(relay, &["sync", "--once"])
@@ -171,4 +187,53 @@ async fn a_folder_moved_to_another_relay_syncs_on_from_where_it_was() {
     laptop.sync(&new);
     assert!(desktop.sync(&new).contains("applied 1 change(s)"));
     assert_eq!(desktop.files(), laptop.files());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_device_joins_with_an_invitation_and_the_passphrase() {
+    let relay = relay().await;
+    let laptop = Device::new();
+    laptop.write("notes/plan.md", b"the plan");
+    laptop.run(&relay, &["--stream", "home", "sync", "--once"]);
+    let line = laptop.run(&relay, &["--stream", "home", "invite"]);
+    assert_eq!(line.lines().count(), 1, "the invitation and nothing else: {line}");
+    assert!(!line.contains(&relay.key) && !line.contains(PASSPHRASE), "{line}");
+
+    // Nothing is known on the new device, and nothing of it is kept while
+    // the invitation does not let it in.
+    let phone = Device::new();
+    let lost = phone.alone(&["sync", "--once"], &[]);
+    assert!(String::from_utf8_lossy(&lost.stderr).contains("`join` with an invitation"), "{lost:?}");
+    let cut = &line.trim()[..60];
+    for (invite, passphrase, said) in [
+        (cut, PASSPHRASE, "cut short"),
+        ("https://sync.example.com", PASSPHRASE, "not an efema invitation"),
+        (line.trim(), "another passphrase", "passphrase"),
+    ] {
+        let env = [("MINI_VAULT_INVITE", invite), ("MINI_VAULT_PASSPHRASE", passphrase)];
+        let refused = phone.alone(&["join"], &env);
+        assert!(!refused.status.success(), "{refused:?}");
+        let error = String::from_utf8_lossy(&refused.stderr);
+        assert!(error.contains(said) && !error.contains(cut), "{error}");
+        assert!(!phone.alone(&["sync", "--once"], &[]).status.success(), "joined with {invite}");
+    }
+
+    let joined = phone.alone(&["join"], &[("MINI_VAULT_INVITE", &line)]);
+    let said = String::from_utf8_lossy(&joined.stdout);
+    assert!(joined.status.success(), "{joined:?}");
+    assert!(said.contains(&format!("joined home at {}", relay.url)), "{said}");
+
+    // From here on it needs neither the address nor the key - and goes both
+    // ways, on the stream it was invited to.
+    let synced = phone.alone(&["sync", "--once"], &[]);
+    assert!(synced.status.success(), "{synced:?}");
+    assert_eq!(phone.files(), laptop.files());
+    phone.write("notes/from the phone.md", b"back");
+    assert!(phone.alone(&["sync", "--once"], &[]).status.success());
+    laptop.run(&relay, &["--stream", "home", "sync", "--once"]);
+    assert_eq!(phone.files(), laptop.files());
+
+    // And invites the next one with what it has.
+    let again = phone.alone(&["invite"], &[]);
+    assert_eq!(String::from_utf8(again.stdout).unwrap(), line);
 }

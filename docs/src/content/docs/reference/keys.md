@@ -35,7 +35,9 @@ $ export MINI_VAULT_KEY="$(efema-server keys add home write --data ./relay)"
 ```
 
 The relay keeps only a digest of the key, and shows the key this once: give it
-to the device now. A key that is lost is revoked and handed out again.
+to the device now. A key that is lost is revoked and handed out again. A device
+that syncs already can hand one on as a line or a QR code, with the address and
+the stream: [Adding a device](/efema/guides/adding-a-device/).
 
 | Access | What a device with the key can do |
 | --- | --- |

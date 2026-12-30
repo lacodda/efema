@@ -258,6 +258,12 @@ mobile - the request under way fails or falls silent, and the next one
 connects anew. [When the network breaks](/efema/guides/syncing-an-app/#when-the-network-breaks)
 has what happens to each change.
 
+## Joining from a phone
+
+Nobody types an access key on a phone. A device that syncs already shows an
+invitation as a QR code, and the person types the passphrase:
+[Adding a device](/efema/guides/adding-a-device/).
+
 ## Related
 
 - [Syncing an app](/efema/guides/syncing-an-app/) - the library, call by call.

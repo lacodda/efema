@@ -40,10 +40,11 @@ password in `MINI_VAULT_DAV_PASSWORD`:
 Each keeps its folder in sync until stopped: it sends what changed in the
 folder and applies what other devices sent, woken by the relay as soon as
 another device writes. `sync --once` syncs once and exits; `doctor` prints the
-client's report; `copy` copies the folder's stream to another relay or a
-bucket, where each device goes on with the state it has -
-[Moving a stream](/efema/guides/moving-a-stream/#with-the-example-app) shows
-it.
+client's report; `invite` prints a line another device joins with, by `join` -
+[Adding a device](/efema/guides/adding-a-device/#with-the-example-app); `copy`
+copies the folder's stream to another relay or a bucket, where each device goes
+on with the state it has -
+[Moving a stream](/efema/guides/moving-a-stream/#with-the-example-app).
 
 Here the laptop syncs a folder first, the desktop picks it up, and then both
 edit `notes/plan.md` before hearing from each other - the desktop sends first:
