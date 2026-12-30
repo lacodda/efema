@@ -51,8 +51,13 @@ New-Item -ItemType Directory -Force $tmp | Out-Null
 $target = Join-Path $dir "efema-server.exe"
 try {
     Write-Host "Downloading $url"
-    Invoke-WebRequest $url -OutFile (Join-Path $tmp "efema-server.zip")
-    Expand-Archive (Join-Path $tmp "efema-server.zip") -DestinationPath $tmp -Force
+    $zip = Join-Path $tmp "efema-server.zip"
+    Invoke-WebRequest $url -OutFile $zip
+    # The tar Windows carries since 10 1803, by its full path: a bare `tar` is
+    # whichever comes first on the PATH, and Expand-Archive fails in Windows
+    # PowerShell started from PowerShell 7, which hands it a module of its own.
+    & (Join-Path $env:SystemRoot "System32\tar.exe") -xf $zip -C $tmp
+    if ($LASTEXITCODE -ne 0) { throw "tar could not unpack $zip" }
     # Found in what was unpacked, not at a guessed path.
     $bin = Get-ChildItem $tmp -Recurse -File -Filter "efema-server.exe" | Select-Object -First 1
     if (-not $bin) {

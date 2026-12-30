@@ -105,6 +105,16 @@ jobs:
           & (Join-Path $env:EFEMA_SERVER_INSTALL_DIR "efema-server.exe") --version
           $after = (Get-Item HKCU:\Environment).GetValue("Path", "", "DoNotExpandEnvironmentNames")
           if ($after -ne $before) { throw "the user PATH changed: $after" }
+      # Windows PowerShell started from PowerShell 7 is handed modules that are
+      # not its own; the installer is to need none of them.
+      - name: From a PowerShell 7 session
+        shell: pwsh
+        run: |
+          $env:EFEMA_SERVER_INSTALL_DIR = Join-Path $env:RUNNER_TEMP "from-seven"
+          $env:EFEMA_SERVER_NO_PATH = "1"
+          powershell -NoProfile -Command "Get-Content -Raw tools/install.ps1 | Invoke-Expression"
+          & (Join-Path $env:EFEMA_SERVER_INSTALL_DIR "efema-server.exe") --version
+          if ($LASTEXITCODE -ne 0) { throw "nothing was installed" }
       # A relay serving on this machine holds its exe open; the upgrade moves
       # it aside instead of failing, and the relay serves on.
       - name: Upgraded while the relay runs
