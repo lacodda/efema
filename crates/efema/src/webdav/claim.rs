@@ -152,7 +152,7 @@ impl Share {
             match answer.status {
                 StatusCode::CREATED => return Ok(true),
                 StatusCode::METHOD_NOT_ALLOWED => return Ok(false),
-                StatusCode::CONFLICT => self.make(up).await?,
+                StatusCode::CONFLICT => _ = self.make(up).await?,
                 _ if self.holds(name).await? => return Ok(false),
                 _ => return Err(self.write_refused(&answer).await),
             }

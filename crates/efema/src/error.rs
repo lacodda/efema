@@ -34,9 +34,10 @@ pub enum Error {
     /// relay's operator.
     #[error("{relay} does not take the access key: it was revoked, it ran out, or it was never handed out there")]
     Unauthorized { relay: String },
-    /// The access key reads the stream's space and does not write to it.
+    /// The access this device has - a relay's key, a bucket's credentials, a
+    /// share's login - reads the stream and does not write to it.
     /// Nothing was kept to be sent: a device with such a key only reads.
-    #[error("the access key reads stream {stream} and does not write to it")]
+    #[error("this device reads stream {stream} and does not write to it: its access is for reading")]
     ReadOnly { stream: StreamName },
     /// The stream's space on the relay holds all it may: the relay takes
     /// nothing more until its operator gives the space more room. What was

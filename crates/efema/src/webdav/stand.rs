@@ -48,6 +48,9 @@ pub(super) struct Stand {
     pub(super) torn: Mutex<Option<Asked>>,
     /// Which requests are answered with a fault, nothing done.
     pub(super) faulty: Mutex<Option<Asked>>,
+    /// Whether nothing is written, by anyone: as `rclone serve webdav
+    /// --read-only` says it.
+    pub(super) read_only: AtomicBool,
     /// Whether a file is sent whole, whatever part of it is asked for.
     pub(super) whole: AtomicBool,
     /// How long a move takes between the look and the move.
@@ -184,6 +187,14 @@ impl Stand {
 
         let up = |path: &str| path.rsplit_once('/').map_or(String::new(), |(up, _)| up.to_string());
         let say = |status: Status| status.into_response();
+        if self.read_only.load(Ordering::Relaxed) {
+            match method.as_str() {
+                "MKCOL" | "DELETE" => return say(Status::METHOD_NOT_ALLOWED),
+                "PUT" => return say(Status::NOT_FOUND),
+                "MOVE" => return say(Status::FORBIDDEN),
+                _ => {}
+            }
+        }
         if method == "MOVE" {
             let to = to.unwrap();
             if !self.has(&at) {

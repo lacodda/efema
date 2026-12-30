@@ -131,7 +131,10 @@ fn random_name() -> Result<String, TransportError> {
 
 /// How making a collection went.
 enum Making {
-    /// It is there: made now, or before.
+    /// It was not there, and is now.
+    Made,
+    /// Something was there already, or so the server says: it has the same
+    /// answer for a name that is taken and for a write it takes from nobody.
     There,
     /// The collection it goes in is not there.
     NoParent,
@@ -299,9 +302,17 @@ impl Share {
     /// told from one the share does not take, and from no share at all, by
     /// asking to read.
     async fn write_refused(&self, answer: &Answer) -> TransportError {
-        if !matches!(answer.status, StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN | StatusCode::METHOD_NOT_ALLOWED) {
-            return self.refused(answer);
+        match answer.status {
+            StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN | StatusCode::METHOD_NOT_ALLOWED => {
+                self.writes_refused(answer.status).await
+            }
+            _ => self.refused(answer),
         }
+    }
+
+    /// What it means that the share answered a write with `status`, as it
+    /// answers one it does not allow.
+    async fn writes_refused(&self, status: StatusCode) -> TransportError {
         let read = match self.send("PROPFIND", &self.collection(""), &[("depth", "0")], None).await {
             Ok(read) => read,
             Err(e) => return e,
@@ -309,7 +320,7 @@ impl Share {
         match read.status {
             StatusCode::MULTI_STATUS => self.refusal(
                 ProblemCode::Forbidden,
-                format!("{} from the share: the login reads it, and does not write to it", answer.status),
+                format!("{status} from the share: the login reads it, and does not write to it"),
             ),
             StatusCode::NOT_FOUND => self.refusal(
                 ProblemCode::NotFound,
@@ -347,9 +358,9 @@ impl Share {
     async fn mkcol(&self, key: &str) -> Result<Making, TransportError> {
         let answer = self.send("MKCOL", &self.collection(key), &[], None).await?;
         match answer.status {
-            // Made - or something is there: under the share's folder, a
-            // collection efema made.
-            StatusCode::CREATED | StatusCode::METHOD_NOT_ALLOWED => Ok(Making::There),
+            StatusCode::CREATED => Ok(Making::Made),
+            // Under the share's folder, a collection efema made.
+            StatusCode::METHOD_NOT_ALLOWED => Ok(Making::There),
             StatusCode::CONFLICT => Ok(Making::NoParent),
             // Made by someone else between the server's look and its own
             // making - which the file system refused, and Apache answers
@@ -360,16 +371,18 @@ impl Share {
     }
 
     /// Makes the collection `key` and every one above it that is not there:
-    /// from it upwards to the first that can be made, then down again.
-    async fn make(&self, key: &str) -> Result<(), TransportError> {
+    /// from it upwards to the first that can be made, then down again. Says
+    /// whether `key` was made, or was there.
+    async fn make(&self, key: &str) -> Result<bool, TransportError> {
         let mut pending = vec![key];
         for _ in 0..DEPTH * 2 {
-            let Some(&top) = pending.last() else {
-                return Ok(());
-            };
+            let Some(&top) = pending.last() else { break };
             match self.mkcol(top).await? {
-                Making::There => {
+                making @ (Making::Made | Making::There) => {
                     pending.pop();
+                    if pending.is_empty() {
+                        return Ok(matches!(making, Making::Made));
+                    }
                 }
                 Making::NoParent => match parent(top) {
                     Some(up) if pending.len() < DEPTH => pending.push(up),
@@ -382,11 +395,7 @@ impl Share {
                 },
             }
         }
-        if pending.is_empty() {
-            Ok(())
-        } else {
-            Err(self.not_protocol(format!("{key} is made, and the share says it has nothing to go in")))
-        }
+        Err(self.not_protocol(format!("{key} is made, and the share says it has nothing to go in")))
     }
 
     /// Writes `body` under `key`, in a collection that is there: of one that
@@ -408,7 +417,11 @@ impl Share {
     async fn fill(&self, body: Vec<u8>) -> Result<(String, String), TransportError> {
         let name = random_name()?;
         let filled = format!("{}/{name}", layout::TEMP);
-        self.make(&filled).await?;
+        // No one else has the name: a share that says it is taken, and has
+        // nothing there, takes no writes (`rclone serve webdav --read-only`).
+        if !self.make(&filled).await? && !self.holds(&filled).await? {
+            return Err(self.writes_refused(StatusCode::METHOD_NOT_ALLOWED).await);
+        }
         match self.write(&format!("{filled}/{}", layout::BODY), body).await {
             Ok(()) => Ok((name, filled)),
             Err(e) => {
@@ -809,6 +822,23 @@ mod tests {
         assert_eq!(glance(FLAT, 12).await, "whole", "layout 1 does not start with a summary");
         stand.whole.store(true, Ordering::Relaxed);
         assert_eq!(glance(FOLDERS, 2).await, "whole");
+    }
+
+    /// A share that takes no writes from anyone, and says it of a new folder
+    /// as it would of one that is there.
+    #[tokio::test]
+    async fn a_share_that_takes_no_writes_is_one_that_only_reads() {
+        let (stand, base) = Stand::start(Duration::ZERO).await;
+        let device = || Streams::new(share(&base, LONG));
+        device().append(&NOTES, &one("for everyone")).await.unwrap();
+        stand.read_only.store(true, Ordering::Relaxed);
+        assert!(!device().limits().await.unwrap().write);
+        let refused = device().append(&NOTES, &one("mine")).await.unwrap_err();
+        assert!(
+            matches!(&refused, TransportError::Refused { problem, .. } if problem.code == ProblemCode::Forbidden),
+            "{refused:?}"
+        );
+        assert_eq!(device().read(&NOTES, None, 10).await.unwrap().entries.len(), 1);
     }
 
     /// Whoever runs the share put one batch over another: it is not taken

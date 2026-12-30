@@ -31,7 +31,7 @@ and the first sync of 5080 files goes up and down:
 | Server | Address of a folder | Good to know |
 | --- | --- | --- |
 | Apache, `mod_dav` | wherever its `<Directory>` is, `https://nas.home.arpa/dav/notes` | the server under many a NAS. A second login that only reads: [below](#a-device-that-only-reads) |
-| `rclone serve webdav` | `https://nas.home.arpa/notes` | one login |
+| `rclone serve webdav` | `https://nas.home.arpa/notes` | one login; a second server with `--read-only` for a device that [only reads](#a-device-that-only-reads) |
 | Nextcloud | `https://cloud.example.com/remote.php/dav/files/<user>/notes` | make an app password under Settings, Security. A folder shared with another user for reading is at that user's own address |
 | ownCloud Infinite Scale | `https://cloud.example.com/remote.php/webdav/notes` | takes a user and a password only with `PROXY_ENABLE_BASIC_AUTH=true` |
 
@@ -102,16 +102,16 @@ applied 3 change(s), sent 0
 $ mini-vault --dav http://127.0.0.1:28080/notes --dav-user efema-test --folder ./desktop --state ./desktop-state sync --once
 applied 0 change(s), sent 1
 $ mini-vault --dav http://127.0.0.1:28080/notes --dav-user efema-test --folder ./laptop --state ./laptop-state sync --once
-applied 0 change(s), sent 3
-conflict: both versions kept, the other one as notes/plan (conflict c5e4d6b3).md
+applied 0 change(s), sent 2
+conflict: both versions kept, the other one as notes/plan (conflict eac92632).md
 $ mini-vault --dav http://127.0.0.1:28080/notes --dav-user efema-test --folder ./laptop --state ./laptop-state doctor
-relay    http://127.0.0.1:28080/notes - answered in 16 ms
+relay    http://127.0.0.1:28080/notes - answered in 41 ms
 access   reads and writes - no quota
-stream   vault - stream 2cd0f9f1, epoch 1, 8 entries
-cursor   at 5 - 3 entries to read
+stream   vault - stream fa4fbaf7, epoch 1, 7 entries
+cursor   at 5 - 2 entries to read
 queue    empty
-key      e2090e63b283dcc8 - locked 2026-12-02 (today), argon2id 64 MiB × 3 × 4
-device   cde0fbef
+key      382682e7d1dbfa32 - locked 2026-12-30 (today), argon2id 64 MiB × 3 × 4
+device   602fc8d8
 epoch    1 - written, and read up to
 ```
 
@@ -123,30 +123,37 @@ offers made before each of them, none of it readable:
 ```console
 $ find notes -type f -printf '%6s %P\n'
    140 .efema-probe/body
-   502 vault/2cd0f9f1bffe35bb0e52bfbafc4ec4dd/b/99999999999999999993/body
-   223 vault/2cd0f9f1bffe35bb0e52bfbafc4ec4dd/b/99999999999999999994/body
-   349 vault/2cd0f9f1bffe35bb0e52bfbafc4ec4dd/b/99999999999999999997/body
-   218 vault/2cd0f9f1bffe35bb0e52bfbafc4ec4dd/b/99999999999999999998/body
-     0 vault/2cd0f9f1bffe35bb0e52bfbafc4ec4dd/o/01cfd9211375ada9242d294e4847472c1ed7a49a372271f3ed35369e2fc15341/00000000000000000001
-     0 vault/2cd0f9f1bffe35bb0e52bfbafc4ec4dd/o/2ec55722b1ca0085d39aef137879cd0b55839a2a3219e9eb2be862986b8080e9/00000000000000000002
-     0 vault/2cd0f9f1bffe35bb0e52bfbafc4ec4dd/o/4e1cbf47dd05a42faab271d20cad51d6b4a40c69a864d6fb44bab6e2bbafbee9/00000000000000000006
-     0 vault/2cd0f9f1bffe35bb0e52bfbafc4ec4dd/o/e6d08f160002fd06963dcec18c1850569c20bc78126ee75e912c521f87c32cfd/00000000000000000005
+   403 vault/fa4fbaf79f19c8e8121b8bbf1b9bded6/b/99999999999999/99/99/93/body
+   269 vault/fa4fbaf79f19c8e8121b8bbf1b9bded6/b/99999999999999/99/99/94/body
+   420 vault/fa4fbaf79f19c8e8121b8bbf1b9bded6/b/99999999999999/99/99/97/body
+   294 vault/fa4fbaf79f19c8e8121b8bbf1b9bded6/b/99999999999999/99/99/98/body
+     0 vault/fa4fbaf79f19c8e8121b8bbf1b9bded6/o/0bee4a1355bd3bd6081015bd92882481aedd43e4fa015444c5f98ac140f1066f/00000000000000000005
+     0 vault/fa4fbaf79f19c8e8121b8bbf1b9bded6/o/82e1e11e2b5586076f2c0a8fa8bd1f11839658af6971234f4712f7ea6e2522f1/00000000000000000006
+     0 vault/fa4fbaf79f19c8e8121b8bbf1b9bded6/o/bb6d10cd3da95c757d54b823f5210925741354c4855a5ab92f77d338280483fc/00000000000000000002
+     0 vault/fa4fbaf79f19c8e8121b8bbf1b9bded6/o/d5c0ce83d89c60611891738b64e6a8a5c8502c8e8f70af1683e3a025f420d4de/00000000000000000001
     21 vault/stream/body
 ```
 
-The keys are a bucket's, each object that is created once a folder under its
-key holding it as `body`. Batches are filled under `.efema-temp/`, which is
-empty once each is in place; a device that stopped halfway leaves a folder
-there that nothing reads. `.efema-claims/` has an empty folder for each object,
-which `find -type f` does not list. While no device writes, both can be
-deleted.
+Each object that is created once is a folder holding it as `body`, and the
+batches lie in folders by their position, its digits written from nines, so the
+newest one is under the first name of each folder.
+[A stream in a bucket or on a share](/efema/reference/bucket/#on-a-webdav-share)
+has the whole layout. Two kinds of folder hold no files, so `find -type f` does
+not list them:
+
+- **`.efema-temp/`** is where batches are filled. A device that stopped halfway
+  leaves a folder there that nothing reads. While no device writes, it can be
+  deleted.
+- **`c/`**, in the stream's folder and in the one below it, has an empty folder
+  for each object: the claims that keep two writers off one place. Leave them.
 
 ## A device that only reads
 
 A login the share lets read and not write reads the stream and writes
-nothing: the probe's move is refused, the device learns it only reads, and
-nothing it pushes is kept to be sent - as with a relay key that reads. In
-Apache, a second user that may only read:
+nothing: the device learns it from the probe, and nothing it pushes is kept to
+be sent - as with a relay key that reads.
+
+In Apache, a second user that may only read:
 
 ```apache
 <Directory "/dav">
@@ -163,18 +170,31 @@ Apache, a second user that may only read:
 </Directory>
 ```
 
+rclone serves a folder to one login, so a second server in front of the same
+folder is for reading:
+
 ```console
-$ MINI_VAULT_DAV_PASSWORD='the reader password' mini-vault --dav http://127.0.0.1:28080/notes --dav-user efema-reader --folder ./phone --state ./phone-state sync --once
-applied 7 change(s), sent 0
-conflict: both versions kept, the other one as notes/plan (conflict c5e4d6b3).md
-$ MINI_VAULT_DAV_PASSWORD='the reader password' mini-vault --dav http://127.0.0.1:28080/notes --dav-user efema-reader --folder ./phone --state ./phone-state doctor
-relay    http://127.0.0.1:28080/notes - answered in 10 ms
+$ rclone serve webdav /srv/dav --read-only --dir-cache-time 0s --addr 127.0.0.1:28081 --user efema-reader --pass 'the reader password'
+```
+
+`--dir-cache-time 0s` matters: rclone keeps a folder's listing for five minutes
+otherwise, and the reader would hear of the other server's writes that late.
+
+Either way the device reads:
+
+```console
+$ export MINI_VAULT_DAV_PASSWORD='the reader password'
+$ mini-vault --dav http://127.0.0.1:28081/notes --dav-user efema-reader --folder ./phone --state ./phone-state sync --once
+applied 6 change(s), sent 0
+conflict: both versions kept, the other one as notes/plan (conflict eac92632).md
+$ mini-vault --dav http://127.0.0.1:28081/notes --dav-user efema-reader --folder ./phone --state ./phone-state doctor
+relay    http://127.0.0.1:28081/notes - answered in 23 ms
 access   reads only - no quota
-stream   vault - stream 2cd0f9f1, epoch 1, 8 entries
-cursor   at 8 - up to date
+stream   vault - stream fa4fbaf7, epoch 1, 7 entries
+cursor   at 7 - up to date
 queue    empty
-key      e2090e63b283dcc8 - locked 2026-12-02 (today), argon2id 64 MiB × 3 × 4
-device   f2402133
+key      382682e7d1dbfa32 - locked 2026-12-30 (today), argon2id 64 MiB × 3 × 4
+device   a01cd897
 epoch    1 - written, and read up to
 ```
 
