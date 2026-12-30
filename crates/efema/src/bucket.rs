@@ -238,7 +238,8 @@ impl S3 {
     /// [`STALL`](crate::STALL). Signed with the credentials held; refused
     /// as signed with credentials the bucket does not take, it is sent once
     /// more if the provider hands out other ones. A session token refused in
-    /// other words than S3's for it is said as the refusal it is.
+    /// other words than S3's for it is said as the refusal it is. A bare
+    /// `403` to a `HEAD` is left to [`S3::object`]: it may say either.
     async fn call(
         &self,
         method: Method,
@@ -248,9 +249,11 @@ impl S3 {
         body: Option<Vec<u8>>,
     ) -> Result<Answer, TransportError> {
         let body = body.map(Bytes::from);
+        let head = method == Method::HEAD;
         let held = self.credentials.current(SystemTime::now()).await.map_err(|e| self.no_credentials(e))?;
         let answer = self.signed(&held, method.clone(), key, query, headers.clone(), body.clone()).await?;
-        if !refuses_credentials(&answer, &held.credentials) {
+        let unsaid = head && answer.status == StatusCode::FORBIDDEN;
+        if unsaid || !refuses_credentials(&answer, &held.credentials) {
             return Ok(answer);
         }
         let (answer, held) = match self.credentials.instead_of(&held).await.map_err(|e| self.no_credentials(e))? {
@@ -358,9 +361,27 @@ impl S3 {
 
     /// The object under `key` - its headers only, for `HEAD` - or `None`
     /// when there is none.
+    ///
+    /// S3 says an object is missing only to credentials that may list the
+    /// whole bucket. To others it answers `403 AccessDenied`, as for an
+    /// object they may not read - to `HEAD` without the words, and so as it
+    /// answers credentials that ran out. A listing of that one key, which
+    /// credentials to a prefix may ask for, tells the three apart: it is
+    /// refused, or shows the key, or does not.
     async fn object(&self, method: Method, key: &str) -> Result<Option<Answer>, TransportError> {
         let head = method == Method::HEAD;
-        let answer = self.call(method, Some(key), &[], Vec::new(), None).await?;
+        let mut answer = self.call(method.clone(), Some(key), &[], Vec::new(), None).await?;
+        if answer.status == StatusCode::FORBIDDEN && (head || code(&answer).as_deref() == Some("AccessDenied")) {
+            match self.listing(key, None, Some(1)).await {
+                Ok(found) if found.iter().all(|found| found != key) => return Ok(None),
+                // The listing may have brought credentials that did not run
+                // out.
+                Ok(_) if head => answer = self.call(method, Some(key), &[], Vec::new(), None).await?,
+                Err(refused) if head => return Err(refused),
+                Ok(_) | Err(TransportError::Refused { .. }) => {}
+                Err(failed) => return Err(failed),
+            }
+        }
         if answer.status.is_success() {
             return Ok(Some(answer));
         }
@@ -540,6 +561,8 @@ impl Transport for Bucket {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Mutex;
+
     use super::*;
 
     fn credentials() -> Credentials {
@@ -584,6 +607,89 @@ mod tests {
             "{refused}"
         );
         assert_eq!(asked.load(Ordering::SeqCst), HALF_MADE as usize);
+    }
+
+    /// A bucket as Amazon S3 answers credentials that may list only under
+    /// `apps/`: `apps/there` is there, `apps/closed` is and is not theirs
+    /// to read, and of what is missing they hear what they hear of
+    /// `apps/closed`. Credentials with the key `RANOUT` are refused as run
+    /// out - to `HEAD` with a bare `403`, as everything is.
+    async fn that_does_not_say_missing(credentials: impl CredentialsProvider) -> (Bucket, Arc<Mutex<Vec<String>>>) {
+        use axum::response::IntoResponse;
+        let asked = Arc::new(Mutex::new(Vec::new()));
+        let seen = asked.clone();
+        let app = axum::Router::new().fallback(move |request: axum::extract::Request| {
+            let seen = seen.clone();
+            async move {
+                let head = request.method() == axum::http::Method::HEAD;
+                let key = request.uri().path().trim_start_matches("/notes").trim_start_matches('/').to_string();
+                let query = request.uri().query().unwrap_or_default().to_string();
+                let prefix = query.split('&').find_map(|part| part.strip_prefix("prefix=")).unwrap_or_default();
+                let prefix = prefix.replace("%2F", "/");
+                let what =
+                    if key.is_empty() { format!("LIST {prefix}") } else { format!("{} {key}", request.method()) };
+                seen.lock().unwrap().push(what);
+                let refused = |code: &str| {
+                    let body = format!("<Error><Code>{code}</Code><Message>{code}</Message></Error>");
+                    (axum::http::StatusCode::FORBIDDEN, if head { String::new() } else { body }).into_response()
+                };
+                let signed = request.headers().get("authorization").unwrap().to_str().unwrap().to_string();
+                match key.as_str() {
+                    _ if signed.contains("RANOUT") => refused("ExpiredToken"),
+                    "" if !prefix.starts_with("apps/") => refused("AccessDenied"),
+                    "" => ["apps/closed", "apps/there"]
+                        .iter()
+                        .filter(|key| key.starts_with(&prefix))
+                        .map(|key| format!("<Contents><Key>{key}</Key></Contents>"))
+                        .collect::<String>()
+                        .into_response(),
+                    "apps/there" => "here".into_response(),
+                    _ => refused("AccessDenied"),
+                }
+            }
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, app).await });
+        (Bucket::new(&format!("http://{addr}/notes"), "us-east-1", credentials).unwrap(), asked)
+    }
+
+    /// A stream not begun yet, a place no batch has taken: to credentials
+    /// held to a prefix both are "access denied".
+    #[tokio::test]
+    async fn an_object_that_is_missing_is_told_from_one_that_is_not_allowed() {
+        for method in [Method::GET, Method::HEAD] {
+            let (bucket, asked) = that_does_not_say_missing(credentials()).await;
+            let s3 = &bucket.0.store;
+            assert!(s3.object(method.clone(), "apps/there").await.unwrap().is_some(), "{method}");
+            assert_eq!(*asked.lock().unwrap(), [format!("{method} apps/there")], "an object that is there costs one");
+
+            assert!(s3.object(method.clone(), "apps/missing").await.unwrap().is_none(), "{method}");
+            // A key that starts as another one does is not that one.
+            assert!(s3.object(method.clone(), "apps/the").await.unwrap().is_none(), "{method}");
+            for key in ["apps/closed", "elsewhere/missing"] {
+                let refused = s3.object(method.clone(), key).await.map(|_| ()).unwrap_err();
+                assert_eq!(refused.code(), Some(&ProblemCode::Forbidden), "{method} {key}: {refused}");
+            }
+        }
+    }
+
+    /// `HEAD` refuses credentials that ran out in the words it says "not
+    /// yours" in: the listing asked next learns it, brings the next ones,
+    /// and the object is asked for again with them.
+    #[tokio::test]
+    async fn a_bare_refusal_may_be_of_credentials_that_ran_out() {
+        struct Turns(std::sync::atomic::AtomicUsize);
+        impl CredentialsProvider for Turns {
+            async fn credentials(&self) -> Result<Credentials, ProviderError> {
+                let turn = self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                Ok(Credentials::new(if turn == 0 { "RANOUT" } else { "AKIDEXAMPLE" }, "not a real secret"))
+            }
+        }
+        let (bucket, asked) = that_does_not_say_missing(Turns(Default::default())).await;
+        assert!(bucket.0.store.object(Method::HEAD, "apps/there").await.unwrap().is_some());
+        let expected = ["HEAD apps/there", "LIST apps/there", "LIST apps/there", "HEAD apps/there"];
+        assert_eq!(*asked.lock().unwrap(), expected);
     }
 
     #[test]

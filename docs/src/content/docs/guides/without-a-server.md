@@ -69,6 +69,11 @@ them, with nothing to set - why, in
   write for credentials that only read only when the same credentials can
   read the bucket; otherwise the device is refused, and told the service's
   reason.
+- **A missing object that is "not allowed".** Asked by credentials that may
+  not list the whole bucket, RustFS, from 1.1, does not say that an object is
+  missing - nor, by its documentation, does Amazon S3; efema learns it from a
+  listing of that key
+  ([Under a prefix](#under-a-prefix)).
 - **A session token refused in other words.** RustFS answers a token it does
   not take with `400 InvalidRequest`, not with S3's codes for a token. A
   request that carried a token and is refused so is a refusal of the
@@ -270,6 +275,15 @@ writing, and listing only there:
 
 Outside the prefix such credentials write nothing and read nothing: a device
 given the bucket without its prefix is refused there, as `forbidden`.
+
+A service may answer such credentials "access denied" about an object that is
+not there, so as not to say that it is not: RustFS does since 1.1, and
+Amazon's documentation has S3 do so to whoever may not list the bucket. efema
+then asks for a listing of that one key, which the policy above allows: one
+`LIST` more for each look at a place no batch has
+taken yet, which a device that waits makes every five seconds. A second
+statement that allows `s3:ListBucket` without the condition saves them, and
+shows such credentials the names of everything in the bucket.
 `mini-vault` takes the prefix as `--prefix`;
 the [move into a bucket](/efema/guides/moving-a-stream/#with-the-example-app)
 puts a stream under one.

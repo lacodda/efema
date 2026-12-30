@@ -62,9 +62,9 @@ header, signed like the rest:
 | `x-amz-security-token` | the session token the credentials were handed out with |
 
 A request refused because of the credentials themselves - `ExpiredToken`,
-`InvalidToken`, `InvalidAccessKeyId` and their kin, or to a `HEAD`, whose
-refusal has no body, any `401` or `403` - was not looked at by the bucket:
-signed with other credentials, it is the same request. `efema::Bucket` asks
+`InvalidToken`, `InvalidAccessKeyId` and their kin, or a `401` with no body -
+was not looked at by the bucket: signed with other credentials, it is the same
+request. `efema::Bucket` asks
 its provider for them and sends it once more
 ([Temporary credentials](/efema/guides/temporary-credentials/)). So is a
 request that carried a session token and is refused as not valid -
@@ -72,6 +72,16 @@ request that carried a session token and is refused as not valid -
 refuses a token it does not take: the requests above are valid on every
 service, so what is not valid in one is its token. Refused so again, it is
 `unauthorized`.
+
+S3 says that an object is missing only to credentials that may list the whole
+bucket. To others - held to a prefix, say - it answers `403 AccessDenied`, as
+for an object that is there and not theirs; to a `HEAD`, a bare `403`, as it
+answers credentials that ran out. After a `403` to a `GET` or a `HEAD` of an
+object, a client lists that key: the first page of a listing with the whole
+key as `prefix`. Listed: the object is there - a `HEAD` is sent once more, in
+case the listing brought other credentials, and a refusal after that is
+`forbidden`. Not listed: there is no such object. A listing that is refused
+is a refusal: the credentials do not read there.
 
 ## Record
 
