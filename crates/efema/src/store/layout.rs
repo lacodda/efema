@@ -28,12 +28,14 @@
 //! A share has no such write it can be held to, so there each object created
 //! once - the probe, the record, a batch - is a collection under its key,
 //! holding the object as [`BODY`]: filled under [`TEMP`], where nothing
-//! reads, and moved into place whole (`MOVE` with `Overwrite: F`). The
-//! offers are plain files on a share as in a bucket.
+//! reads, and moved into place whole (`MOVE` with `Overwrite: F`), by one
+//! writer at a time ([`CLAIMS`]). The offers are plain files on a share as in
+//! a bucket.
 
 use efema_proto::wire::{Batch, Entry};
 use efema_proto::{Epoch, Hash, StreamId, StreamName, chain};
 use minicbor::{Decode, Encode};
+use sha2::{Digest, Sha256};
 
 /// The object efema creates twice to see the second creation refused.
 pub(crate) const PROBE: &str = ".efema-probe";
@@ -48,6 +50,10 @@ pub(crate) const BODY: &str = "body";
 
 /// On a share, where an object is filled before it is moved into place.
 pub(crate) const TEMP: &str = ".efema-temp";
+
+/// On a share, where a writer says it is about to create an object: a
+/// collection made once for each claim on a key, and never taken off.
+pub(crate) const CLAIMS: &str = ".efema-claims";
 
 /// The layout this release writes and reads. A stream written in another is
 /// not read as this one.
@@ -99,6 +105,13 @@ pub(crate) fn offered_at(key: &str, offers: &str) -> Option<u64> {
         return None;
     }
     digits.parse().ok()
+}
+
+/// The `number`-th claim on `key`, on a share: under a name as long for any
+/// key, the first half of its SHA-256.
+pub(crate) fn claim(key: &str, number: u32) -> String {
+    let hash: String = Sha256::digest(key).iter().take(16).map(|b| format!("{b:02x}")).collect();
+    format!("{CLAIMS}/{hash}-{number}")
 }
 
 fn from_nines(position: u64) -> String {
@@ -297,6 +310,8 @@ mod tests {
         // The share's form.
         says(&format!("holding the object as the file `{BODY}`"));
         says(&format!("makes the collection `{TEMP}/<name>/`"));
+        says(&format!("| `{CLAIMS}/<key's hash>-<n>/` |"));
+        says(&format!("the key `notes/stream` is\n`{}/`", claim("notes/stream", 0)));
         says("`Overwrite: F`");
         for header in [LAST, EPOCH, LINK, KEY] {
             says(&format!("| `{header}` |"));

@@ -206,9 +206,9 @@ A share keeps the same objects under the same keys, below the folder a client
 is pointed at: the folder is the prefix. WebDAV has no write that creates a
 file only if none is there and that two writers can never both win - Apache's
 `mod_dav` takes `If-None-Match: *` and lets two uploads that start together
-both succeed. What a share does in one step is move a collection onto a name
-nobody holds, so there every object that is created once is a **collection**
-under its key, holding the object as the file `body`:
+both succeed. So there every object that is created once is a **collection**
+under its key, holding the object as the file `body`: filled where nothing
+reads, and moved into place whole, by one writer at a time.
 
 | Object | On a share |
 | --- | --- |
@@ -216,26 +216,70 @@ under its key, holding the object as the file `body`:
 | `<stream>/stream` | the collection `<stream>/stream/`, holding the record as `body` |
 | `<stream>/<id>/b/<first, from nines>` | a collection, holding the stored batch as `body` |
 | `<stream>/<id>/o/<batch key>/<first>` | an empty file, as in a bucket |
+| `.efema-temp/<name>/` | a collection being filled, or thrown away; `<name>` is 32 random lowercase hexadecimal digits |
+| `.efema-claims/<key's hash>-<n>/` | claim `n` on a key, counted from 0: a collection, empty once the key is taken. The hash is the first 32 hexadecimal digits, lowercase, of the SHA-256 of the key |
+
+The claim numbered 0 on the key `notes/stream` is
+`.efema-claims/587deaa70f1761b0c404f5f11275aeca-0/`.
 
 To create an object under a key, a client:
 
-1. makes the collection `.efema-temp/<name>/` (`MKCOL`), `<name>` 32 random
-   lowercase hexadecimal digits - and `.efema-temp/` first, and the share's
-   folder itself, if they are missing;
-2. writes the object into it as `body` (`PUT`);
-3. moves the collection to the key (`MOVE`, with `Destination` the key's
-   collection and `Overwrite: F`). `201`: created. `412`: the key is taken.
-   Any other answer, it makes the collections the key goes in that are
-   missing and moves once more; answered with neither again, the key is
-   taken if a `GET` of its `body` finds it, and the creation failed if not;
-4. deletes `.efema-temp/<name>/` if it was not moved.
+1. **fills**: makes the collection `.efema-temp/<name>/` (`MKCOL`) and writes
+   the object into it as `body` (`PUT`);
+2. **claims the key**: makes the collection of claim 0 (`MKCOL`). `201`: the
+   claim is its own. Otherwise another client has it, and this one waits: it
+   asks, after a pause that grows, whether the key is taken (`PROPFIND`,
+   `Depth: 0`) - then there is nothing more to do - and whether the next claim
+   is open. If the next claim opens, it waits for that one's client in turn;
+   if five seconds pass with neither, it makes the next claim itself. Claim
+   `n` is waited for twice as long as the one before it, up to eighty seconds;
+3. **clears the claims before its own**, if there are any: moves each
+   collection it finds in them to a new name under `.efema-temp/`, and
+   deletes it there. A move answered with a refusal is done if the collection
+   is no longer where it was;
+4. moves its filled collection into its claim, as
+   `.efema-claims/<key's hash>-<n>/<name>/`;
+5. **looks that the next claim is not open** (`PROPFIND`, `Depth: 0`: `404`).
+   If it is, this client was passed: it starts again from 1. An answer that
+   is neither `207` nor `404` says nothing, and the creation fails;
+6. **moves the collection from its claim to the key** (`MOVE`, with
+   `Destination` the key's collection and `Overwrite: F`). `201`: created.
+   `412`: the key is taken. Any other answer, it makes the collections the key
+   goes in that are missing and moves once more; answered with neither again,
+   the key is taken if it is there, the client was passed if its collection
+   has gone from the claim, and the creation failed if it has not;
+7. deletes its collection if the key was taken by another.
+
+A claim is never deleted, so its name is taken once: two clients cannot hold
+the same one. After a request that failed with no answer nothing is deleted
+either - it may still be under way.
 
 A collection is made if the one it goes in is there; one that cannot be made
 (`409`) has the one above it made first, up to the share's folder. The folder
-the share's folder goes in is not made: it is `not_found`.
+the share's folder goes in is not made: it is `not_found`. A file put where
+there is no collection to put it in is refused with `409`, by some servers
+with `404` or `500`: the collection is made, and the file put again.
 
-Nothing reads under `.efema-temp/`. A client that stopped halfway leaves a
-collection there and nothing else.
+Nothing reads under `.efema-temp/` or `.efema-claims/` but a client that
+creates the same object. A client that stopped halfway leaves a collection
+there and nothing else. Both can be deleted whole while no device writes.
+
+### Why the claims
+
+A move alone decides on a server whose move is a file system's rename, or
+that locks both its names: the second of two finds the name taken. Nextcloud
+and ownCloud Infinite Scale look whether the name is free and move a moment
+later, over whatever came there in between: two clients are both told that
+they have the place, and the batch of one is gone. Both make a collection in
+one step, and let one of many moves of a collection have it - and that is all
+the steps above ask of a server. Nobody moves to a key before the claim is
+theirs, and whoever takes a claim over first carries off what the last holder
+could still have moved.
+[ADR 0030](https://github.com/lacodda/efema/blob/main/docs/adr/0030-one-writer-at-a-time-on-a-share.md)
+has the measurements.
+
+efema before 0.15 moves to the key with no claim. Its streams are the same,
+and it can write beside a newer one wherever the move alone decides.
 
 ### Requests
 
@@ -253,8 +297,8 @@ request on it lasts, and refuse a second one with it before doing anything.
   the client sorts the names and takes from them what a bucket's listing
   would return. A collection that is not there (`404`) lists nothing.
 - **Waiting** asks for the next place with a `GET` of its `body`.
-- **The probe** is created twice by moving, as above. Moved twice: the share
-  does not honour `Overwrite: F`, and nothing is written to it.
+- **The probe** is created twice by moving alone, with no claim. Moved twice:
+  the share does not honour `Overwrite: F`, and nothing is written to it.
 - **A login that only reads** is refused a write with `401`, `403` or `405` -
   Apache answers it with `401`, as it answers a wrong password. A `PROPFIND`
   of the share's folder with `Depth: 0` tells the two apart: answered `207`,

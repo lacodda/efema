@@ -1,42 +1,55 @@
 ---
 title: Through a WebDAV share
-description: Sync through a folder on a WebDAV share - a NAS, a hosted drive, an Apache of your own - with nothing to run, what the share has to do for the order to hold, and what it costs.
+description: Sync through a folder on a WebDAV share - a Nextcloud, a NAS, a hosted drive - with nothing to run, which servers it is checked against, and what it costs.
 ---
 
-A WebDAV share is a folder on a disk someone else runs - a NAS at home, a
-hosted drive, an Apache with `mod_dav` - reached over HTTPS with a login.
+A WebDAV share is a folder on a disk someone else runs - a Nextcloud, a NAS at
+home, a hosted drive - reached over HTTPS with a login.
 Like a [bucket](/efema/guides/without-a-server/), it can stand where the
 relay stands: the devices keep the stream in the folder themselves, with the
 same seal, the same one order for everyone, the same cursors and the same
 exactly-once writing as through a relay.
 
 WebDAV has no write that creates a file only if nothing is there and that
-two writers can never both win. Apache - the server under many a NAS and
-hosted drive - takes the header that asks for one (`If-None-Match: *`) and
-lets two uploads that start together both succeed: tried with sixteen at
-once, it let eleven through. What a share does in one step is move a folder
-onto a name nobody holds (`MOVE` with `Overwrite: F`) - the file system's own
-rename. So efema fills each batch in a folder of its own, where nothing
-reads, and moves it into place whole: two devices can never put two batches
-in one place. [A stream in a bucket or on a share](/efema/reference/bucket/#on-a-webdav-share)
-has the layout, and [ADR 0024](https://github.com/lacodda/efema/blob/main/docs/adr/0024-a-stream-on-a-webdav-share.md)
-why it is built this way.
+two writers can never both win. Apache takes the header that asks for one
+(`If-None-Match: *`) and let eleven uploads of sixteen through at once.
+Nextcloud and ownCloud can let two writers move a folder onto one free name. So
+efema fills each batch in a folder of its own, where nothing reads, and moves
+it into place whole, one writer at a time: a writer first claims the place, and
+the others wait until it is taken. Two devices can never put two batches in one
+place, and one that disappears halfway holds the others up for five seconds.
+[A stream in a bucket or on a share](/efema/reference/bucket/#on-a-webdav-share)
+has the steps, and [ADR 0030](https://github.com/lacodda/efema/blob/main/docs/adr/0030-one-writer-at-a-time-on-a-share.md)
+what we measured.
+
+## Servers checked
+
+On every change efema's tests run against the newest release of these four.
+Several writers go at one place at once, connections are torn at every point,
+and the first sync of 5080 files goes up and down:
+
+| Server | Address of a folder | Good to know |
+| --- | --- | --- |
+| Apache, `mod_dav` | wherever its `<Directory>` is, `https://nas.home.arpa/dav/notes` | the server under many a NAS. A second login that only reads: [below](#a-device-that-only-reads) |
+| `rclone serve webdav` | `https://nas.home.arpa/notes` | one login |
+| Nextcloud | `https://cloud.example.com/remote.php/dav/files/<user>/notes` | make an app password under Settings, Security. A folder shared with another user for reading is at that user's own address |
+| ownCloud Infinite Scale | `https://cloud.example.com/remote.php/webdav/notes` | takes a user and a password only with `PROXY_ENABLE_BASIC_AUTH=true` |
+
+There is no setting for which server it is: they are all written to the same
+way. **Update every device that writes to a Nextcloud or an ownCloud share to
+efema 0.15**: older releases move with no claim, and there two of them can lose
+a batch.
 
 ## What the share needs
 
-- **To refuse a move onto a name that is taken**, even when two moves meet.
-  A share on a file system does: its rename never puts a folder where one
-  with something in it stands. efema's tests run on every change against
-  two servers written apart - Apache's `mod_dav` and `rclone serve webdav`.
-  Before it writes anything, efema moves a folder onto `.efema-probe` twice,
-  and writes nothing to a share that lets the second move through. A server
-  that checks the name and moves later, without a lock between the two,
-  would pass that check and fail under a race: a share of another kind -
-  one that keeps its files in a database, or in a bucket of its own - is
-  best tried with the tests in
-  [`tests/webdav.rs`](https://github.com/lacodda/efema/blob/main/crates/efema/tests/webdav.rs)
-  before a stream lives on it.
-- **To show a write to every read after it**, listings included.
+Any other server will do that does these, and most do:
+
+- **Let one of two win**, when two requests move the same folder away, or make
+  a folder under one name.
+- **Refuse a move onto a name that has been taken** (`Overwrite: F`). Before it
+  writes anything, efema moves a folder onto `.efema-probe` twice, and writes
+  nothing to a share that lets the second move through.
+- **Show a write to every read after it**, listings included.
 - **A folder for the app's streams.** It is made with the first write if the
   folder it goes in is there; deeper than that, the address is more likely a
   mistake than a wish, and nothing is made.
@@ -122,7 +135,9 @@ $ find notes -type f -printf '%6s %P\n'
 The keys are a bucket's, each object that is created once a folder under its
 key holding it as `body`. Batches are filled under `.efema-temp/`, which is
 empty once each is in place; a device that stopped halfway leaves a folder
-there that nothing reads.
+there that nothing reads. `.efema-claims/` has an empty folder for each object,
+which `find -type f` does not list. While no device writes, both can be
+deleted.
 
 ## A device that only reads
 
@@ -172,7 +187,7 @@ it. What efema asks of a share:
 
 | Operation | Requests |
 | --- | --- |
-| A push of one batch | the stream's record (`GET`); the head - a `GET` of the next place when the device knows the newest batch, else a listing of the batches (`PROPFIND`) and a `GET` of the newest; the batch's offers (`PROPFIND`); the offer (`PUT`); the batch - a folder made for it (`MKCOL`), its body (`PUT`) and the move into place (`MOVE`) |
+| A push of one batch | the stream's record (`GET`); the head - a `GET` of the next place when the device knows the newest batch, else a listing of the batches (`PROPFIND`) and a `GET` of the newest; the batch's offers (`PROPFIND`); the offer (`PUT`); the batch - a folder made for it (`MKCOL`), its body (`PUT`), the claim on its place (`MKCOL`), the move into the claim (`MOVE`), a look that no one passed it (`PROPFIND`) and the move into place (`MOVE`) |
 | A pull with nothing new | the record and the head |
 | A pull with entries | as above, and a `GET` for each batch read |
 | A wait | the record and the head once; then the record and the next place (`GET` each) every five seconds, for each stream watched |
@@ -186,7 +201,8 @@ joins a long stream, or loses a place to another writer, reads the whole
 list once.
 
 What is kept is the entries - sealed, compressed first - and per batch a few
-hundred bytes of framing, a folder, plus one empty file per offer. Nothing is
+hundred bytes of framing, a folder, its empty claim, plus one empty file per
+offer. Nothing is
 ever deleted: the stream only grows, as on a relay.
 
 ## A share, a bucket or a relay
@@ -195,7 +211,7 @@ ever deleted: the stream only grows, as on a relay.
 | --- | --- | --- | --- |
 | Something to run | nothing, if a share is at hand | nothing | `efema-server`, behind an HTTPS proxy |
 | A waiting device learns of a write | within five seconds | within five seconds | at once |
-| What keeps the order | a folder moved onto a free name | an object created only if none is there | the relay |
+| What keeps the order | a folder moved onto a free name by one writer at a time | an object created only if none is there | the relay |
 | Who can reach the streams | whoever has a login to the folder - the share decides what they may do | whoever has credentials to the bucket | an access key per device, to one space |
 | The secret on the network | the password, in every request, inside HTTPS | never: requests are signed | the access key, inside HTTPS |
 | Who sees names, sizes and times | the share's owner | the bucket's owner, and the service | the relay's operator |

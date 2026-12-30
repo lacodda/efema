@@ -32,6 +32,8 @@ Only what a reader of the same version passes over:
 - **a refusal**, under a new `code`. A client keeps codes it does not know.
 - **a codec**, under a new number. A reader that meets one it does not know
   stops in front of the entry, as below.
+- **how a client takes a place on a share**: the objects are the same, and a
+  reader sees nothing of [what came before them](/efema/reference/bucket/#why-the-claims).
 - **a kind of place in an invitation**, under a new number. A reader that does
   not know it says the invitation is newer than it reads.
 

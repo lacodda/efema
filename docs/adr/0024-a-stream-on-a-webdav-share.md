@@ -1,6 +1,6 @@
 # ADR 0024: A stream on a WebDAV share, kept in order by moving a filled folder onto a free name
 
-- Status: accepted
+- Status: accepted; the move alone, corrected by [ADR 0030](0030-one-writer-at-a-time-on-a-share.md)
 - Date: 2026-12-02
 
 ## Context

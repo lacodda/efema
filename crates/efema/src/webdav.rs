@@ -9,12 +9,16 @@
 //! it of nothing, and Apache, the server under many a NAS and hosted drive,
 //! takes that header and breaks it: it checks the condition when a request
 //! arrives and writes when its body has, so two uploads that start together
-//! both succeed. What servers do in one step is move a collection
-//! to a name nobody holds (`MOVE` with `Overwrite: F`): the file system's
-//! own rename, which never puts a folder where one with something in it
-//! stands. So on a share each object created once is a collection under its
-//! key, holding the object as `body`, filled under `.efema-temp/` where
-//! nothing reads and moved into place whole.
+//! both succeed. So on a share each object created once is a collection under
+//! its key, holding the object as `body`, filled under `.efema-temp/` where
+//! nothing reads and moved into place whole (`MOVE` with `Overwrite: F`).
+//!
+//! On a file system that move is a rename, which never puts a folder where
+//! one with something in it stands. On a server that keeps its files another
+//! way - Nextcloud, ownCloud Infinite Scale - it lets two through that meet.
+//! So writers of one key come one at a time: `claim` has how.
+
+mod claim;
 
 use std::fmt;
 use std::sync::Arc;
@@ -30,6 +34,7 @@ use crate::relay::{InvalidUrl, address};
 use crate::store::layout::{self, Summary};
 use crate::store::{self, Answer, Created, Glance, Object, Store, Streams, problem, xml};
 use crate::transport::{Transport, TransportError};
+use claim::Placed;
 
 /// What a listing asks of each thing in a collection: only what it is.
 const PROPFIND: &str =
@@ -96,6 +101,18 @@ pub(crate) struct Share {
     user: String,
     password: String,
     http: Http,
+    /// How long the first claim on a key is left to its holder.
+    patience: Duration,
+}
+
+/// A name no one else uses.
+fn random_name() -> Result<String, TransportError> {
+    let mut random = [0u8; 16];
+    getrandom::fill(&mut random).map_err(|e| TransportError::Unreachable {
+        at: "the system's random number generator".into(),
+        source: Box::new(e),
+    })?;
+    Ok(random.iter().map(|b| format!("{b:02x}")).collect())
 }
 
 /// How making a collection went.
@@ -133,6 +150,7 @@ impl WebDav {
             user: user.to_string(),
             password: password.to_string(),
             http,
+            patience: claim::PATIENCE,
         }))))
     }
 }
@@ -285,10 +303,16 @@ impl Share {
         }
     }
 
-    /// Whether the collection `key` is there.
+    /// Whether the collection `key` is there. Only a share that says so
+    /// has nothing there: a fault, or a refusal, is not a "no" the order of
+    /// a stream could stand on.
     async fn holds(&self, key: &str) -> Result<bool, TransportError> {
         let answer = self.send("PROPFIND", &self.collection(key), &[("depth", "0")], None).await?;
-        Ok(answer.status == StatusCode::MULTI_STATUS)
+        match answer.status {
+            StatusCode::MULTI_STATUS => Ok(true),
+            StatusCode::NOT_FOUND => Ok(false),
+            _ => Err(self.refused(&answer)),
+        }
     }
 
     /// Makes the collection `key`, if it is not there.
@@ -340,25 +364,60 @@ impl Share {
     /// Writes `body` under `key` once the collection it goes in is there.
     async fn write(&self, key: &str, body: Vec<u8>) -> Result<(), TransportError> {
         let mut answer = self.send("PUT", &self.url(key), &[], Some(body.clone())).await?;
-        if answer.status == StatusCode::CONFLICT
-            && let Some(up) = parent(key)
-        {
-            self.make(up).await?;
-            answer = self.send("PUT", &self.url(key), &[], Some(body)).await?;
+        if let Some(up) = parent(key) {
+            let nothing_to_go_in = match answer.status {
+                // By the book, and Nextcloud.
+                StatusCode::CONFLICT | StatusCode::NOT_FOUND => true,
+                // ownCloud Infinite Scale, of an empty file: a fault, whose
+                // reason a look tells.
+                status if status.is_server_error() => !self.holds(up).await?,
+                _ => false,
+            };
+            if nothing_to_go_in {
+                self.make(up).await?;
+                answer = self.send("PUT", &self.url(key), &[], Some(body)).await?;
+            }
         }
         if answer.status.is_success() { Ok(()) } else { Err(self.write_refused(&answer).await) }
     }
 
-    /// Moves the collection `from` to `to` if no one holds `to`.
-    async fn place(&self, from: &str, to: &str) -> Result<Created, TransportError> {
+    /// Asks for the collection `from` to be moved to `to` if nothing is there.
+    async fn shift(&self, from: &str, to: &str) -> Result<Answer, TransportError> {
         let destination = self.collection(to);
         let headers = [("destination", destination.as_str()), ("overwrite", "F")];
+        self.send("MOVE", &self.collection(from), &headers, None).await
+    }
+
+    /// Fills a collection of its own under `.efema-temp/` with `body`: its
+    /// name, and its key.
+    async fn fill(&self, body: Vec<u8>) -> Result<(String, String), TransportError> {
+        let name = random_name()?;
+        let filled = format!("{}/{name}", layout::TEMP);
+        self.make(&filled).await?;
+        match self.write(&format!("{filled}/{}", layout::BODY), body).await {
+            Ok(()) => Ok((name, filled)),
+            Err(e) => {
+                self.discard(&filled).await;
+                Err(e)
+            }
+        }
+    }
+
+    /// Deletes a collection of this writer's own, that no one reads and no
+    /// request still under way moves: nothing is lost if this fails.
+    /// Nextcloud is asked not to keep it in the trash.
+    async fn discard(&self, key: &str) {
+        let _ = self.send("DELETE", &self.collection(key), &[("x-nc-skip-trashbin", "true")], None).await;
+    }
+
+    /// Moves the collection `from` to `to` if no one holds `to`.
+    async fn place(&self, from: &str, to: &str) -> Result<Placed, TransportError> {
         let mut tried = false;
         loop {
-            let answer = self.send("MOVE", &self.collection(from), &headers, None).await?;
+            let answer = self.shift(from, to).await?;
             match answer.status {
-                status if status.is_success() => return Ok(Created::Made),
-                StatusCode::PRECONDITION_FAILED => return Ok(Created::Taken),
+                status if status.is_success() => return Ok(Placed::Made),
+                StatusCode::PRECONDITION_FAILED => return Ok(Placed::Taken),
                 StatusCode::UNAUTHORIZED | StatusCode::METHOD_NOT_ALLOWED => {
                     return Err(self.write_refused(&answer).await);
                 }
@@ -372,7 +431,9 @@ impl Share {
                         self.make(up).await?;
                     }
                 }
-                _ if self.get(to).await?.is_some() => return Ok(Created::Taken),
+                _ if self.holds(to).await? => return Ok(Placed::Taken),
+                // Moved out of this writer's reach.
+                _ if !self.holds(from).await? => return Ok(Placed::Passed),
                 _ => return Err(self.write_refused(&answer).await),
             }
         }
@@ -406,26 +467,24 @@ impl Store for Share {
         self.write(key, body).await
     }
 
-    /// Fills a collection of its own under `.efema-temp/` with `body`, and
-    /// moves it to `key` if no one holds that.
+    /// Fills a collection of its own, and moves it to `key` while no other
+    /// writer does: see [`claim`].
     async fn create(&self, key: &str, body: Vec<u8>, _summary: Option<Summary>) -> Result<Created, TransportError> {
-        let mut random = [0u8; 16];
-        getrandom::fill(&mut random).map_err(|e| TransportError::Unreachable {
-            at: "the system's random number generator".into(),
-            source: Box::new(e),
-        })?;
-        let name: String = random.iter().map(|b| format!("{b:02x}")).collect();
-        let temp = format!("{}/{name}", layout::TEMP);
-        self.make(&temp).await?;
-        let placed = match self.write(&format!("{temp}/{}", layout::BODY), body).await {
-            Ok(()) => self.place(&temp, key).await,
-            Err(e) => Err(e),
-        };
-        if !matches!(placed, Ok(Created::Made)) {
-            // Its own, and read by no one: nothing is lost if this fails.
-            let _ = self.send("DELETE", &self.collection(&temp), &[], None).await;
+        self.create_claimed(key, body).await
+    }
+
+    /// The move alone: whether the share refuses it onto a name that is
+    /// taken.
+    async fn create_bare(&self, key: &str, body: Vec<u8>) -> Result<Created, TransportError> {
+        let (_, filled) = self.fill(body).await?;
+        match self.place(&filled, key).await? {
+            Placed::Made => Ok(Created::Made),
+            Placed::Taken => {
+                self.discard(&filled).await;
+                Ok(Created::Taken)
+            }
+            Placed::Passed => Err(self.not_protocol(format!("{filled} was filled, and is not there"))),
         }
-        placed
     }
 
     /// A `PROPFIND` of the collection, sorted and cut here: a share lists a

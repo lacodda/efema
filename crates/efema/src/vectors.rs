@@ -370,6 +370,7 @@ fn a_bucket() {
         assert_eq!(layout::offer(&name, id, &batch_key, first), case.get("offer"));
         assert_eq!(layout::first_of(case.get("batch"), &layout::batches(&name, id)), Some(first));
         assert_eq!(layout::offered_at(case.get("offer"), &layout::offers(&name, id, &batch_key)), Some(first));
+        assert_eq!(layout::claim(case.get("batch"), case.num("claims")), case.get("claim"));
     }
     for case in cases("bucket-record") {
         assert_eq!(case.num::<u32>("format"), layout::FORMAT);

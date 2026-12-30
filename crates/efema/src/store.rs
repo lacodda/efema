@@ -83,6 +83,13 @@ pub(crate) trait Store: Send + Sync + 'static {
         summary: Option<Summary>,
     ) -> impl Future<Output = Result<Created, TransportError>> + Send;
 
+    /// Creates `key` as [`create`](Self::create) does, asking the medium's
+    /// condition and nothing else: what a store puts in front of it to be
+    /// surer than the medium must not answer for it when it is tried out.
+    fn create_bare(&self, key: &str, body: Vec<u8>) -> impl Future<Output = Result<Created, TransportError>> + Send {
+        self.create(key, body, None)
+    }
+
     /// The keys under `prefix` - which ends with `/` - that come after
     /// `after`, in key order: at most `max`, or all of them.
     fn list(
@@ -236,7 +243,7 @@ impl<S: Store> Streams<S> {
     /// bucket that is not there (SeaweedFS, to credentials that may not
     /// make one). The refusal of the read is the answer then.
     async fn probe(&self) -> Result<bool, TransportError> {
-        let create = || self.store.create(layout::PROBE, layout::PROBE_TEXT.as_bytes().to_vec(), None);
+        let create = || self.store.create_bare(layout::PROBE, layout::PROBE_TEXT.as_bytes().to_vec());
         let first = match create().await {
             Ok(created) => created,
             Err(TransportError::Refused { problem, .. }) if problem.code == ProblemCode::Forbidden => {

@@ -341,7 +341,8 @@ entry = 4c0100004c0000000002000000010000000068e7780073616c742d73616c742d73616c74
 
 [bucket-keys]
 # name: a stream's name, text. id: its identity. batch_key: a batch key. first: a position.
-# probe, record, batch, offer: the objects' keys, text.
+# probe, record, batch, offer: the objects' keys, text. claims: on a share, how many claims
+# came before this one on the batch's key; claim: this one, text.
 
 name = notes
 id = 30313233343536373839616263646566
@@ -351,6 +352,8 @@ probe = .efema-probe
 record = notes/stream
 batch = notes/30313233343536373839616263646566/b/99999999999999999998
 offer = notes/30313233343536373839616263646566/o/fa730b63f7badbaf5f7211d6aedd1780615a5f84febb6dfc193459e434cc89d7/00000000000000000001
+claims = 0
+claim = .efema-claims/a5c493b3bd9801e61a4b1d0c204e1725-0
 
 name = notes
 id = 30313233343536373839616263646566
@@ -360,6 +363,8 @@ probe = .efema-probe
 record = notes/stream
 batch = notes/30313233343536373839616263646566/b/99999999999999999989
 offer = notes/30313233343536373839616263646566/o/fa730b63f7badbaf5f7211d6aedd1780615a5f84febb6dfc193459e434cc89d7/00000000000000000010
+claims = 1
+claim = .efema-claims/ca83d09237b5a90ac5a8305286d0fa82-1
 
 name = a.b-c_d
 id = 30313233343536373839616263646566
@@ -369,6 +374,8 @@ probe = .efema-probe
 record = a.b-c_d/stream
 batch = a.b-c_d/30313233343536373839616263646566/b/81553255926290448384
 offer = a.b-c_d/30313233343536373839616263646566/o/fa730b63f7badbaf5f7211d6aedd1780615a5f84febb6dfc193459e434cc89d7/18446744073709551615
+claims = 12
+claim = .efema-claims/ba0f8927d16633766ac7754f0f4060dc-12
 
 [bucket-record]
 # id: the stream's identity. format: the layout, a number. cbor: the record.

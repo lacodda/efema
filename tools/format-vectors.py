@@ -457,10 +457,12 @@ def build():
     v.section(
         "bucket-keys",
         "name: a stream's name, text. id: its identity. batch_key: a batch key. first: a position.",
-        "probe, record, batch, offer: the objects' keys, text.",
+        "probe, record, batch, offer: the objects' keys, text. claims: on a share, how many claims",
+        "came before this one on the batch's key; claim: this one, text.",
     )
-    for name, first in (("notes", 1), ("notes", 10), ("a.b-c_d", 18446744073709551615)):
+    for name, first, claims in (("notes", 1, 0), ("notes", 10, 1), ("a.b-c_d", 18446744073709551615, 12)):
         key = batch_key(1, [b"x"])
+        batch = f"{name}/{STREAM.hex()}/b/{from_nines(first)}"
         v.case(
             ("name", name),
             ("id", STREAM),
@@ -468,8 +470,10 @@ def build():
             ("first", first),
             ("probe", ".efema-probe"),
             ("record", f"{name}/stream"),
-            ("batch", f"{name}/{STREAM.hex()}/b/{from_nines(first)}"),
+            ("batch", batch),
             ("offer", f"{name}/{STREAM.hex()}/o/{key.hex()}/{first:020d}"),
+            ("claims", claims),
+            ("claim", f".efema-claims/{sha256(batch.encode()).hex()[:32]}-{claims}"),
         )
 
     v.section("bucket-record", "id: the stream's identity. format: the layout, a number. cbor: the record.")
