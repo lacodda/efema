@@ -23,9 +23,9 @@ use anyhow::{Context, Result, bail, ensure};
 use efema::{AccessKey, Client, Epoch, Error, Relay, Secret, State, StreamName};
 use tokio::net::{TcpListener, TcpStream};
 use tokio_rustls::TlsAcceptor;
-use tokio_rustls::rustls::ServerConfig;
 use tokio_rustls::rustls::pki_types::pem::PemObject;
 use tokio_rustls::rustls::pki_types::{CertificateDer, PrivateKeyDer};
+use tokio_rustls::rustls::{ServerConfig, crypto};
 
 const PASSPHRASE: &[u8] = b"correct horse battery staple";
 
@@ -70,7 +70,10 @@ async fn terminate(certificates: &Path, name: &str, upstream: SocketAddr) -> Res
         .with_context(|| format!("no certificate `{name}` in {}", certificates.display()))?
         .collect::<Result<Vec<_>, _>>()?;
     let key = PrivateKeyDer::from_pem_file(certificates.join(format!("{name}.key")))?;
-    let config = ServerConfig::builder().with_no_client_auth().with_single_cert(chain, key)?;
+    let config = ServerConfig::builder_with_provider(Arc::new(crypto::aws_lc_rs::default_provider()))
+        .with_safe_default_protocol_versions()?
+        .with_no_client_auth()
+        .with_single_cert(chain, key)?;
     let acceptor = TlsAcceptor::from(Arc::new(config));
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let door = listener.local_addr()?;
